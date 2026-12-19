@@ -4,7 +4,8 @@
 //   node ports/report-io.mts <dir>        rows: <dir>/<arm>-r<n>.jsonl (drive-chains.sh)
 //
 // Per test and arm, the median over rounds; a test counts only if it passed in EVERY run
-// of both arms compared. When a run's labelled intervals sit beside its rows
+// of both arms compared. When the tests span several spec directories, the I/O wait is also
+// split by directory, largest saving first. When a run's labelled intervals sit beside its rows
 // (<arm>-r<n>.io), ioWaitMs is recomputed from them by the reporter's rule — the union of
 // valid intervals inside the test's window — so a recorder fix applies to rows already on
 // disk (rows recorded before the start-time guard counted a timing-less request, start 0,
@@ -55,6 +56,9 @@ const compare = (a: string, b: string): void => {
   console.log(`\n== ${a} -> ${b}: ${ids.length} tests passing in all ${runs[a].length}+${runs[b].length} runs (${dropped} dropped) ==`);
   console.log(`  I/O wait   ${s1(sum(ioA))} -> ${s1(sum(ioB))}  (${(100 * (sum(ioB) - sum(ioA)) / sum(ioA)).toFixed(1)}%)   ${d.filter((x) => x < 0).length} tests less, median ${median(d).toFixed(0)} ms per test`);
   console.log(`  wall       ${s1(wA)} -> ${s1(wB)}  (${(100 * (wB - wA) / wA).toFixed(1)}%)   reference only`);
+  const dirs = new Map<string, { n: number; a: number; b: number }>();
+  ids.forEach((id, i) => { const k = id.split("/")[0]; const e = dirs.get(k) ?? { n: 0, a: 0, b: 0 }; e.n++; e.a += ioA[i]; e.b += ioB[i]; dirs.set(k, e); });
+  if (dirs.size > 1) for (const [k, e] of [...dirs].sort((x, y) => (x[1].b - x[1].a) - (y[1].b - y[1].a))) console.log(`    ${k.padEnd(22)} ${String(e.n).padStart(3)} tests  ${s1(e.a).padStart(8)} -> ${s1(e.b).padStart(8)}  (${(100 * (e.b - e.a) / e.a).toFixed(1)}%)`);
   const ranked = ids.map((id, i) => ({ id, a: ioA[i], b: ioB[i] })).sort((x, y) => (x.b - x.a) - (y.b - y.a));
   for (const r of ranked.length <= 8 ? ranked : [...ranked.slice(0, 5), ...ranked.slice(-3)]) console.log(`  ${String(Math.round(r.a)).padStart(6)} -> ${String(Math.round(r.b)).padStart(6)} ms  ${r.id.slice(0, 90)}`);
 };
