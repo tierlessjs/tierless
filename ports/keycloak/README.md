@@ -61,9 +61,11 @@ in the nothing-migrating arm).
 
 The same arms on a **20 Mbit/s link** as well (`TIERLESS_BPS=20000000`: one modeled line
 shared by every connection of both relays; `results/chains-20mbit/`,
-`results/flows-20mbit/`). Every 20 Mbit/s result in this README was measured before
-2026-11-15 on the link model without TCP (no handshake, slow start or idle restart;
-`docs/corpus.md`, "Bandwidth") and has not been re-run on the current model:
+`results/flows-20mbit/`). Every 20 Mbit/s result in this README except "The whole suite"
+was measured before 2026-11-15 on the link model without TCP (no handshake, slow start or
+idle restart; `docs/corpus.md`, "Bandwidth") and has not been re-run on the current model.
+On the current model the port's console boot costs more than stock's, which these figures
+do not show (see "The whole suite"):
 
 | | migration alone (same build) | against stock | ported, nothing migrating, against stock |
 |---|---|---|---|
@@ -208,7 +210,7 @@ specs the timing is unchanged — migration alone −14.6% (45.7 → 39.0 s, 21 
 every run, `results/chains-20mbit-v2/`), as before — because those specs reach the changed
 sites twice a run (561 crossings over three runs against 567). Over the whole suite the
 old park log counted 29 `determineScopeType` and 16 `changeScope` parks per run; the
-whole-suite figures below predate these changes and were not re-measured.
+whole-suite figures below were measured after these changes.
 
 **Old against new framework, back to back** (2026-11-15). The framework at 401a7d0 (before
 sibling calls, slices, the view budget, the reduced patch and the profile-download fix) and
@@ -237,7 +239,11 @@ against 125.0 ms over 123 resumes where the count did not change); the mean is l
 HEAD only because the 27 resumes it no longer makes were short ones. Exec crossings on the
 same API path differ by −0.1 ms on the fetch arm. On the migrating arm they are 1.6 ms
 slower on HEAD, nearly all on the page's boot `GET /admin/realms/<id>`, whose gateway time did
-not change (it takes about 90 or about 255 ms; why it lands slow more often is not known).
+not change. It takes about 90 or about 255 ms, and the slow case was the link model: the
+console requests its 413 KB message bundle within about 2 ms of this call, and on the link
+without TCP a reply that reached the line just behind the bundle waited for all of it
+(165 ms). The port's reply comes one gateway hop later and lost that race more often. On
+the TCP model the call takes a median 94–95 ms on every arm (whole suite, below).
 
 An earlier comparison of these 44 tests against the whole-suite rows showed the same 16.2 s
 saving before and after, and was not like for like: the old framework saves 16.2 s inside
@@ -256,37 +262,65 @@ crossing.
 
 ## The whole suite
 
-All 434 tests, three rounds of three arms at 80 ms RTT + 20 Mbit/s
-(`ports/keycloak/drive-full.sh`, rows in `results/full-20mbit-v2/`), the profile learned
-from one full-suite profiling run and locked. Per test the median I/O wait over rounds; a
-test counts only if it passed in every run of both arms compared:
+All 434 tests, three rounds of three arms at 80 ms RTT + 20 Mbit/s on the TCP link model
+(`docs/corpus.md`, "Bandwidth"), measured 2026-12-18 and 19 on the framework at d764e1a
+(`ports/keycloak/drive-full.sh`, rows in `results/full-20mbit-v3/`). The suite runs in 4
+shards; a shard's three arms run back to back on one machine, in rotating order
+(`containers.txt`: four machines over the campaign). The profile is learned from one
+full-suite profiling run and locked: 80 chain-starting sites, 262–264 migrated crossings
+per run. Per test the median I/O wait over rounds; a test counts only if it passed in
+every run of both arms compared (`node ports/report-io.mts results/full-20mbit-v3`):
 
 | | migration alone (fetch → profile) | against stock (baseline → profile) | nothing migrating (baseline → fetch) |
 |---|---|---|---|
-| tests compared | 357 | 356 | 368 |
-| I/O wait | −4.9% (616.4 → 585.9 s) | **−10.0%** (648.6 → 583.6 s) | −5.3% (672.1 → 636.2 s) |
-| tests waiting less / median per test | 307 / −25 ms | 345 / −113 ms | 347 / −88 ms |
-| wall clock | −2.0% | −2.2% | −0.1% |
+| tests compared | 353 | 356 | 349 |
+| I/O wait | **−3.6%** (694.7 → 669.9 s) | **−2.4%** (693.5 → 676.7 s) | +0.8% (676.9 → 682.7 s) |
+| each round alone | −3.8%, −3.2%, −3.5% | −2.2%, −1.9%, −2.8% | +1.3%, +1.0%, +0.4% |
+| tests waiting less / median per test | 220 / −12 ms | 132 / +27 ms | 112 / +37 ms |
+| `client-scope` tests | −16.9% (96.5 → 80.2 s, 44 tests) | −19.8% (97.2 → 78.0 s, 43) | −3.8% (97.2 → 93.5 s, 43) |
+| every other directory together | −1.4% (598.2 → 589.7 s) | +0.4% (596.3 → 598.7 s) | +1.6% (579.8 → 589.2 s) |
+| without the console's boot call and socket open | −4.1% | −5.7% | −2.1% |
+| wall clock | −0.6% | −1.3% | −0.9% |
 
-The profile migrates 292 crossings per run (291 in round 3). Migration alone is
-concentrated: the client-scopes subtab tests (`clients/scope.spec.ts:141–170`) wait
-700–730 ms less each, `client-scope/mappers.spec.ts:41` 1,040 ms,
-`client-scope/main.spec.ts:198` 690 ms; three tests wait 130–180 ms more
-(`realm-settings/security-defenses.spec.ts:52`, `groups/members.spec.ts:66`,
-`realm-settings/localization.spec.ts:38`), not investigated. The ported build with
-nothing migrating already waits 5.3% less than stock, as in the per-spec runs above.
+**Migration saves where calls chain.** Of the 24.8 s migration alone saves, 16.3 s is in
+`client-scope` (all 44 tests wait less), 5.3 s in `clients` (−3.9%, 66 tests) and 2.1 s in
+`autentication` (−3.8%, 31 tests). The other 12 directories are each within 0.6 s of level.
+A resume takes a median 104 ms, and 770 of the 788 over three rounds take under 150 ms.
 
-Measured 2026-11-05 to 07. The profile rows are from a second pass after the compiler fix
-above, on a console rebuilt from the fixed framework; the stock and nothing-migrating rows
-are from the first pass (the fetch arm migrates nothing, so the fix does not reach it).
-Before module code by name (`results/full-20mbit/`, 2026-11-01), the same three columns
-read −2.6%, −7.3% and −4.8%.
+**Against stock, only the client scopes come out ahead** (the other directories together
+wait 0.4% more), because on this link the port's console boot costs more than stock's.
+Every console load opens a new websocket (median 163 ms with the TCP handshake), and
+`/admin/serverinfo` is the first crossing on it (all 1,181 fetch-arm and 1,192
+migrating-arm calls). Its reply is about 48 KB after deflate,
+three slow-start flights on a new connection: a median 277 ms. Stock's 323 KB uncompressed
+reply takes 241 ms, where a new connection needs about 530 ms for that size, so it does not
+start cold. The suite loads the console about once per test (384–404 `serverinfo` calls per
+run), so with nothing migrating the port waits a median 37 ms more per test than stock.
+With the `serverinfo` and socket-open intervals left out
+(`node ports/report-io.mts results/full-20mbit-v3 '/admin/serverinfo|^open socket'`) the
+port waits 2.1% less than stock with nothing migrating and 5.7% less migrating.
 
-Per run 366–382 tests pass; 34–49 "did not run" are Playwright skipping the rest of a
-serial `describe` after a failure. 27 tests fail in at least one of the 9 runs: 14 in
-every run, 2 only in stock, 3 only in a ported arm (`realm-roles/main.spec.ts:117` in 2
-of 3 migrating runs — flaky on both arms in earlier runs; `user-federation/kerberos.spec.ts:108`
-and `realm-settings/userprofile.spec.ts:207` only with nothing migrating); the rest mix arms.
+**On the link model before TCP** the three columns read −4.9%, −10.0% and −5.3%
+(`results/full-20mbit-v2/`, 2026-11-05 to 07, an earlier framework with 291–292 migrated
+crossings per run). That link had no handshake and no slow start: the socket opened in
+83 ms and `serverinfo` took 135–138 ms on the port against 239 ms on stock. With those two
+left out it reads −5.2%, −6.0% and −0.9%.
+
+**Reading single tests.** A test's window is Playwright's start time plus its duration.
+For the first test of a describe whose `beforeAll` drives a page, the start time includes
+the hook and the duration does not, so the window covers the hook and misses the
+test body. `events/list.spec.ts:97` reads 466 ms more when migrating for that reason: its
+window is about 10 s, and the next test starts about 21 s after it.
+`realm-settings/localization.spec.ts:38` waits 163 ms more when migrating: its save is one
+resume of 268–489 ms where the fetch arm's PUT takes 145–162 ms. Why that resume is slow
+was not investigated.
+
+Per run 362–384 tests pass; 32–51 are skipped, most because Playwright skips the rest of a
+serial `describe` after a failure. 29 tests fail in at least one of the 9 runs, 12 of them
+in every run. `realm-settings/events.spec.ts:33` fails in 5 of the 6 ported runs and none
+of the 3 stock runs here; over the two earlier campaigns it failed in 4 of 6 stock runs
+and 8 of 12 ported runs. The `User profile tabs` and `Edit Kerberos provider` serial blocks
+fail in all 9 runs, at different tests. The rest mix arms.
 
 ## Running it
 

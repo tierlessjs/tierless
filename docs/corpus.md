@@ -385,10 +385,14 @@ code: its client-scope loaders (three awaited admin-client calls in one componen
 function) compile with `closures` and run on a session twin as one crossing. At 80 ms RTT
 over the two specs that exercise them, the same build is 5% faster with chains migrating
 than without (3 rounds, 17 of 21 tests faster). Over the whole suite (434 tests, 3 rounds
-at 80 ms RTT + 20 Mbit/s on the link model before TCP (see "Bandwidth"), 292 migrated
-crossings per run) the same build waits 4.9% less
-I/O time with chains migrating than without (357 tests compared), and 10.0% less than
-stock (356); wall clock 2% less. Details in the port README.
+at 80 ms RTT + 20 Mbit/s on the TCP link model, 262–264 migrated crossings per run) the
+same build waits 3.6% less I/O time with chains migrating than without (353 tests
+compared) and 2.4% less than stock (356). The saving is in the client-scope specs (16.9%
+and 19.8% less); the other directories together wait 1.4% less than the same build without
+migration and 0.4% more than stock. The port opens a new websocket on every console load,
+and its first reply (`/admin/serverinfo`, about 48 KB) starts in slow start: a median
+277 ms against stock's 241 ms, once per test. On the link model before TCP the two
+whole-suite figures read 4.9% and 10.0%. Details in the port README.
 
 How a ported bundle is served by `kc.sh` rather than Vite, settled by reading the tree:
 

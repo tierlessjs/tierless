@@ -1,6 +1,7 @@
 // ports/report-io.mts on synthetic rows: the per-test median over rounds is what gets
 // summed, a test counts only if it passed in every run of both arms, labelled intervals
-// beside the rows replace a row's ioWaitMs, and the sum is split by spec directory.
+// beside the rows replace a row's ioWaitMs, the sum is split by spec directory, and a
+// regex leaves intervals out by label.
 //
 // Run:  node test/probes/report-io.mts
 import { spawnSync } from "node:child_process";
@@ -29,8 +30,20 @@ const rows = arms.fetch.map((v, t) => ({ id: T[t], status: "passed", retry: 0, d
 writeFileSync(`${dir}/fetch-r1.jsonl`, rows.map((x) => JSON.stringify(x)).join("\n") + "\n");
 writeFileSync(`${dir}/fetch-r1.io`, "1100 1500 http GET:/a\n1400 2000 cross exec:api.get(/b)\n2900 3400 cross resume\n0 2500 http GET:/no-start\n");
 
-const r = spawnSync(process.execPath, ["ports/report-io.mts", dir], { cwd: ROOT, encoding: "utf8" });
+const report = (...args: string[]) => spawnSync(process.execPath, ["ports/report-io.mts", ...args], { cwd: ROOT, encoding: "utf8" });
+const r = report(dir);
+const noIntervals = report(dir, "resume");
 rmSync(dir, { recursive: true });
+
+// one test, one round per arm, every run with intervals: 400 + 400 ms against 300 + 900 ms
+const dir2 = mkdtempSync(`${tmpdir()}/report-io-`);
+const one = JSON.stringify({ id: "a/x.spec.ts:1 › one", status: "passed", retry: 0, durationMs: 2000, startMs: 1000, ioWaitMs: 0 }) + "\n";
+for (const [arm, http, boot] of [["fetch", 1500, 2400], ["profile", 1400, 2900]] as const) {
+  writeFileSync(`${dir2}/${arm}-r1.jsonl`, one);
+  writeFileSync(`${dir2}/${arm}-r1.io`, `1100 ${http} http GET:/a\n2000 ${boot} cross exec:api.get(/admin/serverinfo)\n`);
+}
+const whole = report(dir2), left = report(dir2, "/admin/serverinfo");
+rmSync(dir2, { recursive: true });
 const out = r.stdout + r.stderr;
 const section = out.split("\n== ").find((s) => s.startsWith("fetch -> profile")) ?? "";
 
@@ -38,8 +51,12 @@ check("the report runs", r.status === 0);
 check("a test that failed in one run of one arm is dropped from the comparison", section.includes("3 tests passing in all 3+3 runs (1 dropped)"));
 check("per-test medians are summed (1200 + 300 + 500 -> 800 + 300 + 600), with the interval file replacing the row's 9999 ms",
   section.includes("I/O wait   2.0 s -> 1.7 s  (-15.0%)   1 tests less, median 0 ms per test"));
+check("each round alone is compared over the same tests (1700 -> 1650, 2000 -> 1650, 5900 -> 1800 ms)", section.includes("each round alone  -2.9%, -17.5%, -69.5%"));
 check("the sum is split by spec directory, largest saving first",
   /a +2 tests +1\.5 s -> +1\.1 s +\(-26\.7%\)\n +b +1 tests +0\.5 s -> +0\.6 s +\(20\.0%\)/.test(section));
+check("a regex leaves the matching intervals out of every run (0.8 -> 1.2 s whole, 0.4 -> 0.3 s without the boot call)",
+  whole.stdout.includes("I/O wait   0.8 s -> 1.2 s  (50.0%)") && left.stdout.includes("leaving out intervals matching /\\/admin\\/serverinfo/") && left.stdout.includes("I/O wait   0.4 s -> 0.3 s  (-25.0%)"));
+check("leaving intervals out is refused when a run has no interval file", noIntervals.status === 2 && noIntervals.stderr.includes("is missing"));
 
 const { pass, fail } = counts();
 console.log(fail === 0 ? `OK — the I/O wait report sums per-test medians over tests passing in every run, by directory (${pass} checks)` : `FAIL (${pass} passed, ${fail} failed)\n${out}`);
