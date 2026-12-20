@@ -71,6 +71,7 @@ const html = `<!doctype html><html><body><script type="module">
 const pages = createServer((req, res) => {
   if (slow(req, res)) return;
   const p = (req.url ?? "").split("?")[0];
+  if (p === "/fwd") { res.end(req.headers["x-forwarded-proto"] + " " + req.headers["x-forwarded-host"]); return; }
   if (p.startsWith("/pkg/") && !p.includes("..")) {
     try { res.setHeader("content-type", "text/javascript"); res.end(readFileSync(PKG + p.slice(5))); }
     catch { res.statusCode = 404; res.end(); }
@@ -144,6 +145,16 @@ check("five large compressed replies in a row each pair with their request (cont
   const un = lines().filter((l) => l.includes(":unanswered")).map((l) => { const [s, e] = l.split(" ").map(Number); return [s - t0, e - s]; });
   check("a second page's socket rides the same connection", accepts === 1 && front.counts.sockets === 2, `accepts ${accepts}, sockets ${front.counts.sockets}`);
   check("a request still unanswered when the page closes its stream counts until the close (~300 ms)", un.length === 1 && un[0][1] >= 280 && un[0][1] <= 400, JSON.stringify(un));
+}
+
+{
+  // the front stands in for a TLS-terminating reverse proxy: the page server learns the
+  // browser's scheme and host (Keycloak builds its redirects from them), and the gateway's
+  // own HTTP paths (the reseal fetch) reach the gateway, as its sockets do
+  const fwd = await page.evaluate("fetch('/fwd').then((r) => r.text())");
+  check("the page server sees the browser's scheme and host", fwd === "https " + new URL(origin).host, fwd);
+  const gw = await page.evaluate(`fetch('${WS_PATH}/reseal').then((r) => r.text())`);
+  check("an HTTP request under the session path reaches the gateway", gw === "gw", gw);
 }
 
 await browser.close();

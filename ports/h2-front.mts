@@ -15,7 +15,7 @@ import http from "node:http";
 import http2 from "node:http2";
 import net from "node:net";
 import { randomBytes } from "node:crypto";
-import { isWebSocketConnect } from "tierless/server";
+import { isWebSocketConnect, WS_PATH } from "tierless/server";
 
 // connection-specific headers: HTTP/2 forbids them, and the upstream hop sets its own
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "host", "http2-settings"]);
@@ -41,10 +41,14 @@ export function h2Front({ listen, page, gateway }: { listen: number; page: numbe
 
   const proxy = (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders): void => {
     counts.requests++;
-    const out: Headers = { host: headers[":authority"] };
+    // the TLS relay in front makes every request https; the page server builds its
+    // redirects from these, as behind any TLS-terminating proxy
+    const out: Headers = { host: headers[":authority"], "x-forwarded-proto": "https", "x-forwarded-host": headers[":authority"] };
     for (const [k, v] of Object.entries(headers)) if (!k.startsWith(":") && !HOP.has(k)) out[k] = v;
+    const p = String(headers[":path"]);
     let done = false;
-    const req = http.request({ host: "127.0.0.1", port: page, method: headers[":method"], path: headers[":path"], headers: out as http.OutgoingHttpHeaders, agent }, (res) => {
+    // the gateway's own HTTP endpoints (the reseal fetch) share the origin, as sockets do
+    const req = http.request({ host: "127.0.0.1", port: gateway && (p === WS_PATH || p.startsWith(WS_PATH + "/")) ? gateway : page, method: headers[":method"], path: headers[":path"], headers: out as http.OutgoingHttpHeaders, agent }, (res) => {
       const back: Headers = { ":status": res.statusCode };
       for (const [k, v] of Object.entries(res.headers)) if (!HOP.has(k)) back[k] = v;
       res.on("end", () => { done = true; });

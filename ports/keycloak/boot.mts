@@ -82,7 +82,11 @@ export async function bootKeycloak(opts: { frontend?: string } = {}): Promise<{ 
   resetData();
   const log = (name: string): ["ignore", number, number] => { const fd = openSync(path.join(WORK, name + ".log"), "w"); return ["ignore", fd, fd]; };
   const procs: ChildProcess[] = [
-    spawn(path.join(KC, "bin/kc.sh"), ["start-dev", "--http-port=8080", `--features=${FEATURES}`, `--hostname=${frontend}`], {
+    spawn(path.join(KC, "bin/kc.sh"), ["start-dev", "--http-port=8080", `--features=${FEATURES}`, `--hostname=${frontend}`,
+      // an https frontend is the HTTP/2 front, which forwards plain HTTP: without trusting
+      // its X-Forwarded-Proto, Keycloak redirects /admin/<realm>/console to http:// and
+      // the page dies on the TLS port
+      ...(frontend.startsWith("https:") ? ["--proxy-headers=xforwarded"] : [])], {
       cwd: KC,
       // start-dev is what their own e2e lane runs; the bootstrap admin is the
       // admin/admin the suite's test/utils/constants.ts expects.
