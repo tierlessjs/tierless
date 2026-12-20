@@ -2,6 +2,8 @@
 # The whole Keycloak suite, three arms, I/O wait (ports/report-io.mts):
 #
 #   bash ports/keycloak/drive-full.sh        (RTT_MS=80 TIERLESS_BPS=20000000 ROUNDS=3)
+#   TIERLESS_H2=1 bash ports/keycloak/drive-full.sh   (page and socket over one HTTP/2
+#                                                      connection, ports/h2-front.mts)
 #
 #   baseline  stock build
 #   fetch     ported build, nothing migrates
@@ -17,7 +19,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 RTT="${RTT_MS:-80}"; BPS="${TIERLESS_BPS:-20000000}"; ROUNDS="${ROUNDS:-3}"; SHARDS="${SHARDS:-4}"
-LABEL="$([ "$BPS" != 0 ] && echo "$((BPS / 1000000))mbit" || echo "rtt$RTT")"
+H2="$([ -n "${TIERLESS_H2:-}" ] && echo -h2)"
+LABEL="$([ "$BPS" != 0 ] && echo "$((BPS / 1000000))mbit" || echo "rtt$RTT")$H2"
 OUT="${OUT:-ports/keycloak/results/full-$LABEL}"
 PROFILE="$PWD/ports/work/keycloak/profile-full.json"
 mkdir -p ports/work
@@ -58,7 +61,7 @@ for r in $(seq 1 "$ROUNDS"); do
       env "${extra[@]}" TIERLESS_RTT_MS="$RTT" TIERLESS_SPEC="--shard=$k/$SHARDS" timeout 5400 node ports/keycloak/suite.mts $flag > "$part.log" 2>&1
       cp "ports/work/$work/io.txt" "$part.io"
       echo "$BOOT" > "$part.boot"
-      cp "ports/work/$work/measure-rtt$RTT$([ "$BPS" != 0 ] && echo "-bps$BPS").jsonl" "$part.jsonl"
+      cp "ports/work/$work/measure-rtt$RTT$([ "$BPS" != 0 ] && echo "-bps$BPS")$H2.jsonl" "$part.jsonl"
       grep -oE "[0-9]+ (passed|failed|flaky|did not run|skipped)" "$part.log" | tail -4 | tr '\n' ' '; echo
     done
   done

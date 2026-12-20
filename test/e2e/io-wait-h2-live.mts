@@ -1,0 +1,152 @@
+// LIVE proof of the I/O wait recorders over HTTP/2: a real Chromium loads a page over TLS +
+// HTTP/2 through the shaping relay (ports/latency-proxy.mts, terminating TLS) and the h2
+// front (ports/h2-front.mts), and its session socket rides the SAME connection as an
+// Extended CONNECT stream, bridged to a plain-ws gateway. The relay times crossings with
+// h2WsIoTap (tierless/playwright), which reads the cleartext h2 frames:
+//
+//   the page and the socket share one connection (one TLS accept, one CONNECT stream)
+//   the socket's opening is one round trip, CONNECT to the gateway's hello
+//   a 200 ms crossing reads 200 ms + one round trip
+//   a busy main thread does not stretch a crossing
+//   permessage-deflate passes the bridge, and compressed replies decode in sequence
+//   HTTP fetches on the same connection are timed as before, and never read as crossings
+//   a request still unanswered when the page closes its socket counts until the close
+//
+// Run:  node test/e2e/io-wait-h2-live.mts        (needs Playwright Chromium and openssl)
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { execSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { attachTierless, WS_PATH } from "tierless/server";
+import { restResources } from "tierless/adapt";
+import { installIoWait, unionMs, h2WsIoTap } from "tierless/playwright";
+import { delayProxy } from "../../ports/latency-proxy.mts";
+import { h2Front } from "../../ports/h2-front.mts";
+import { makeCheck } from "../lib/check.mts";
+import { launch } from "../lib/pw.mts";
+
+const { check, ok } = makeCheck();
+const ONE_WAY = 20;
+
+const dir = mkdtempSync(path.join(tmpdir(), "tierless-io-h2-"));
+const IO = path.join(dir, "io.txt");
+process.env.TIERLESS_IO_FILE = IO;
+execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${dir}/k.pem -out ${dir}/c.pem -days 1 -subj /CN=localhost`, { stdio: "ignore" });
+
+const BIG = JSON.stringify({ rows: Array.from({ length: 4000 }, (_, i) => ({ id: "org.keycloak.provider." + i, help: "descriptive help text " + (i % 29) })) });
+const slow = (req: IncomingMessage, res: ServerResponse): boolean => {
+  const u = new URL(req.url ?? "/", "http://x");
+  if (u.pathname === "/big") { res.setHeader("content-type", "application/json"); res.end(BIG); return true; }
+  if (u.pathname !== "/slow") return false;
+  setTimeout(() => { res.setHeader("content-type", "application/json"); res.end("{\"ok\":true}"); }, Number(u.searchParams.get("ms")));
+  return true;
+};
+const listen = async (s: { listen(port: number, host: string): unknown; address(): unknown }): Promise<number> => {
+  s.listen(0, "127.0.0.1");
+  await once(s as never, "listening");
+  return (s.address() as { port: number }).port;
+};
+const backend = createServer((req, res) => { if (!slow(req, res)) { res.statusCode = 404; res.end(); } });
+const backendUrl = "http://127.0.0.1:" + await listen(backend);
+const gwHttp = createServer((_req, res) => { res.end("gw"); });
+attachTierless(gwHttp, {
+  bundle: { PROGRAMS: {}, __unwind: () => false } as never,
+  session: () => ({ exec: restResources(backendUrl, { envelopeErrors: true }) }),
+});
+const gwPort = await listen(gwHttp);
+
+const PKG = fileURLToPath(new URL("../../packages/tierless/src/", import.meta.url));
+const html = `<!doctype html><html><body><script type="module">
+  import { configureTierless, sessionExec } from "/pkg/browser.mjs";
+  configureTierless({ url: "wss://" + location.host + "${WS_PATH}" });
+  const exec = sessionExec();
+  window.cross = (ms) => exec({ op: "resource", tier: "server", name: "api.get", args: ["/slow?ms=" + ms] }).then((e) => e && e.status);
+  window.crossPath = (p) => exec({ op: "resource", tier: "server", name: "api.get", args: [p] });
+  window.f = (url) => fetch(url).then((r) => r.json());
+  window.busy = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
+</script></body></html>`;
+const pages = createServer((req, res) => {
+  if (slow(req, res)) return;
+  const p = (req.url ?? "").split("?")[0];
+  if (p.startsWith("/pkg/") && !p.includes("..")) {
+    try { res.setHeader("content-type", "text/javascript"); res.end(readFileSync(PKG + p.slice(5))); }
+    catch { res.statusCode = 404; res.end(); }
+  } else { res.setHeader("content-type", "text/html"); res.end(html); }
+});
+const pagePort = await listen(pages);
+
+const front = h2Front({ listen: 0, page: pagePort, gateway: gwPort });
+await once(front.server, "listening");
+const frontPort = (front.server.address() as { port: number }).port;
+const relay = delayProxy(0, frontPort, ONE_WAY, undefined, undefined,
+  (up) => h2WsIoTap((id) => front.isWs(up.localPort!, id)),
+  { key: readFileSync(`${dir}/k.pem`), cert: readFileSync(`${dir}/c.pem`), ALPNProtocols: ["h2"] });
+await once(relay, "listening");
+let accepts = 0;
+relay.on("secureConnection", () => { accepts++; });
+const origin = "https://localhost:" + (relay.address() as { port: number }).port;
+
+const lines = (): string[] => readFileSync(IO, "utf8").trim().split("\n").filter(Boolean);
+const intervals = (): Array<[number, number]> => lines().map((l) => l.split(" ").map(Number) as [number, number]);
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 150));
+const measure = async (script: string): Promise<number> => {
+  await settle();
+  const t0 = Date.now();
+  await page.evaluate(script);
+  const t1 = Date.now();
+  await settle();
+  return unionMs(intervals(), t0, t1);
+};
+const near = (got: number, want: number): boolean => got >= want - 5 && got <= want + 60;
+const RTT = 2 * ONE_WAY;
+
+const browser = await launch(["--ignore-certificate-errors"]);
+const context = await browser.newContext({ ignoreHTTPSErrors: true });
+installIoWait(context);
+const page = await context.newPage();
+await page.goto(origin + "/");
+check("the page came over HTTP/2", await page.evaluate("performance.getEntriesByType('navigation')[0].nextHopProtocol") === "h2");
+
+await page.evaluate("window.cross(0)");
+await settle();
+const open = lines().filter((l) => / open socket$/.test(l)).map((l) => { const [s, e] = l.split(" ").map(Number); return e - s; });
+check("the socket rode the page's connection: one TLS accept, one CONNECT stream", accepts === 1 && front.counts.sockets === 1, `accepts ${accepts}, sockets ${front.counts.sockets}`);
+check("its opening is one round trip, CONNECT to the gateway's hello", open.length === 1 && open[0] >= RTT - 2 && open[0] <= RTT + 40, JSON.stringify(open));
+check("permessage-deflate passed the bridge", front.counts.deflated === 1, front.counts.deflated);
+
+const crossing = await measure("cross(200)");
+check("a 200 ms session crossing reads 200 ms + one round trip", near(crossing, 200 + RTT), crossing + " ms");
+const busyCross = await measure("(async () => { const p = cross(100); await new Promise(r => setTimeout(r, 20)); busy(300); await p; })()");
+check("a crossing during 300 ms of page CPU reads 100 ms + one round trip: network completion, not main-thread dispatch", near(busyCross, 100 + RTT), busyCross + " ms");
+const seq = await measure("(async () => { await f('/slow?ms=150'); await f('/slow?ms=150'); })()");
+check("two sequential 150 ms fetches on the same connection read 300 ms + two round trips", near(seq, 300 + 2 * RTT), seq + " ms");
+
+const crossesBefore = lines().filter((l) => / cross /.test(l)).length;
+await measure("(async () => { for (let k = 0; k < 3; k++) await f('/big?n=' + k); })()");
+check("HTTP responses on the same connection are never read as crossings", lines().filter((l) => / cross /.test(l)).length === crossesBefore);
+const before = lines().length;
+await measure("(async () => { for (let k = 0; k < 5; k++) await crossPath('/big'); })()");
+const bigs = lines().slice(before).filter((l) => l.includes("cross exec:api.get(/big)"));
+check("five large compressed replies in a row each pair with their request (context takeover decodes)", bigs.length === 5, bigs.length + " recorded");
+
+{
+  const p2 = await context.newPage();
+  await p2.goto(origin + "/");
+  await p2.evaluate("window.cross(0)");                          // a second socket, on the same connection
+  const t0 = Date.now();
+  void p2.evaluate("window.cross(60000)").catch(() => {});       // a reply that never comes
+  await new Promise((r) => setTimeout(r, 300));
+  await p2.close();
+  await settle();
+  const un = lines().filter((l) => l.includes(":unanswered")).map((l) => { const [s, e] = l.split(" ").map(Number); return [s - t0, e - s]; });
+  check("a second page's socket rides the same connection", accepts === 1 && front.counts.sockets === 2, `accepts ${accepts}, sockets ${front.counts.sockets}`);
+  check("a request still unanswered when the page closes its stream counts until the close (~300 ms)", un.length === 1 && un[0][1] >= 280 && un[0][1] <= 400, JSON.stringify(un));
+}
+
+await browser.close();
+for (const s of [backend, gwHttp, pages, front.server, relay]) s.close();
+console.log(`\n${ok() ? "PASS" : "FAIL"} — I/O wait over HTTP/2: the socket rides the page's connection and its crossings are timed from the h2 frames`);
+process.exit(ok() ? 0 : 1);

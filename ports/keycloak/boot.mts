@@ -100,10 +100,10 @@ export async function bootKeycloak(opts: { frontend?: string } = {}): Promise<{ 
       // loader resumes here. The baseline emits no manifest and stays exec-only.
       ...(existsSync(path.join(MACHINES, "tierless.manifest.json")) ? ["--machines", MACHINES] : []),
       "--port", "8180",
+      // the page's origin is the frontend (a relay's, on shaped runs): it must pass the
+      // ws gate or the ported arm silently measures no session
       "--allow-origin", process.env.TIERLESS_ALLOWED_ORIGINS ||
-        // 28080: the truth arm serves the page through the counting relay — its origin
-        // must pass the ws gate or the ported arm silently measures no session
-        ["8080", "18080", "28080"].flatMap((p) => [`http://localhost:${p}`, `http://127.0.0.1:${p}`]).join(","),
+        [frontend, frontend.replace("//localhost:", "//127.0.0.1:")].map((u) => new URL(u).origin).join(","),
     ], { env: process.env, stdio: log("gateway"), detached: true }),
   ];
   const close = (): void => procs.forEach((p) => { try { process.kill(-p.pid!, "SIGTERM"); } catch { p.kill(); } });

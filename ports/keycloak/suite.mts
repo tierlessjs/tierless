@@ -8,16 +8,17 @@
 //
 // Their config declares chromium AND firefox projects and no webServer (boot.mts owns
 // the stack either way); measured arms run chromium only, as every other port does.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { appendFileSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { delayProxy, makeLink, type WireCounter } from "../latency-proxy.mts";
+import { h2Front, type H2Front } from "../h2-front.mts";
 import { httpLogProxy } from "../http-log-proxy.mts";
 import { writeSuiteConfig } from "../pw-wrapper.mts";
 import { assertFreshBuild } from "../assert-fresh.mts";
-import { wsIoTap } from "tierless/playwright";
+import { h2WsIoTap, wsIoTap } from "tierless/playwright";
 
 const VARIANT = process.argv.includes("--baseline") ? "keycloak-baseline" : "keycloak";
 const TRUTH = !!process.env.TIERLESS_WIRE_TRUTH;
@@ -27,7 +28,7 @@ if (TRUTH && RTT) { console.error("pick one: TIERLESS_WIRE_TRUTH (bytes) or TIER
 if (BUDGET && !TRUTH) { console.error("TIERLESS_WIRE_BUDGET composes with TIERLESS_WIRE_TRUTH=1 — set both"); process.exit(2); }
 const WORK = fileURLToPath(new URL(`../work/${VARIANT}/`, import.meta.url));
 const SRC = path.join(WORK, "src/js/apps/admin-ui/");
-const OUT = path.join(WORK, `measure${TRUTH ? "-truth" : ""}${RTT ? `-rtt${RTT}` : ""}${process.env.TIERLESS_BPS ? `-bps${process.env.TIERLESS_BPS}` : ""}.jsonl`);
+const OUT = path.join(WORK, `measure${TRUTH ? "-truth" : ""}${RTT ? `-rtt${RTT}` : ""}${process.env.TIERLESS_BPS ? `-bps${process.env.TIERLESS_BPS}` : ""}${process.env.TIERLESS_H2 ? "-h2" : ""}.jsonl`);
 
 // RUN PROTOCOL (docs/corpus.md): TIERLESS_PROFILE_RUN=1 is a PROFILING run — the browser
 // traces every compiled method run to trace.jsonl; TIERLESS_PROFILE=<profile.json> is a
@@ -98,13 +99,33 @@ if (TRUTH) {
 // session relay (every connection of both arms queues on it, as on a user's line)
 const BPS = Number(process.env.TIERLESS_BPS || 0);
 if (BPS && !RTT) { console.error("TIERLESS_BPS shapes the RTT relays: set TIERLESS_RTT_MS too"); process.exit(2); }
+// TIERLESS_H2=1: the browser reaches page and session through ONE TLS relay (:18443) and
+// an HTTP/2 front (:18444) that proxies the page and bridges WebSockets over Extended
+// CONNECT to the gateway (ports/h2-front.mts), as behind an HTTP/2 deployment. Every arm
+// takes the same path. Without it, page and socket ride separate HTTP/1.1 relays.
+const H2 = !!process.env.TIERLESS_H2;
+if (H2 && !RTT) { console.error("TIERLESS_H2 shapes the RTT relays: set TIERLESS_RTT_MS too"); process.exit(2); }
+let front: H2Front | undefined;
 if (RTT) {
   const link = BPS ? makeLink(BPS) : undefined;
-  delayProxy(18080, 8080, RTT / 2, undefined, link).unref();
-  delayProxy(18180, 8180, RTT / 2, undefined, link, wsIoTap).unref();   // the session socket: crossings timed here
-  pageUrl = "http://localhost:18080";
-  process.env.TIERLESS_WS_URL = "ws://localhost:18180/__tierless";
-  console.log(`RTT injection: ${RTT} ms via 18080->8080, 18180->8180`);
+  if (H2) {
+    const key = path.join(WORK, "tls-key.pem"), cert = path.join(WORK, "tls-cert.pem");
+    if (!existsSync(cert)) execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "3650", "-subj", "/CN=localhost"], { stdio: "ignore" });
+    const f = h2Front({ listen: 18444, page: 8080, gateway: 8180 });
+    f.server.unref();
+    front = f;
+    delayProxy(18443, 18444, RTT / 2, undefined, link, (up) => h2WsIoTap((id) => f.isWs(up.localPort!, id)),
+      { key: readFileSync(key), cert: readFileSync(cert), ALPNProtocols: ["h2"] }).unref();
+    pageUrl = "https://localhost:18443";
+    process.env.TIERLESS_WS_URL = "wss://localhost:18443/__tierless";
+    console.log(`RTT injection over HTTP/2: ${RTT} ms via 18443 (TLS) -> 18444 (h2 front) -> 8080 page, 8180 sockets`);
+  } else {
+    delayProxy(18080, 8080, RTT / 2, undefined, link).unref();
+    delayProxy(18180, 8180, RTT / 2, undefined, link, wsIoTap).unref();   // the session socket: crossings timed here
+    pageUrl = "http://localhost:18080";
+    process.env.TIERLESS_WS_URL = "ws://localhost:18180/__tierless";
+    console.log(`RTT injection: ${RTT} ms via 18080->8080, 18180->8180`);
+  }
 }
 
 rmSync(OUT, { force: true });
@@ -145,5 +166,6 @@ const code = await new Promise<number>((resolve) => {
   suite.on("exit", (c) => resolve(c ?? 1));
 });
 app.close();
+if (front) console.log(`h2 front: ${front.counts.requests} requests, ${front.counts.sockets} sockets (${front.counts.deflated} deflated)`);
 console.log(`\nmeasured arm (${VARIANT}): ${path.relative(process.cwd(), OUT)}`);
 process.exitCode = code;

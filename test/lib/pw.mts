@@ -14,4 +14,4 @@ const require = createRequire(import.meta.url);
 export const PW_DIR = path.dirname(require.resolve("playwright/package.json"));
 // any: no @types/playwright in this tsconfig — chromium, browser and page are untyped here
 export const playwright: any = require("playwright");
-export const launch = (): Promise<any> => playwright.chromium.launch({ executablePath: process.env.TIERLESS_CHROMIUM || "/opt/pw-browsers/chromium" });
+export const launch = (args: string[] = []): Promise<any> => playwright.chromium.launch({ executablePath: process.env.TIERLESS_CHROMIUM || "/opt/pw-browsers/chromium", args });

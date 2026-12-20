@@ -103,18 +103,34 @@ export declare function frameHead(payload: string | Uint8Array): {
  *  TIERLESS_IO_FILE for the measure reporter's `ioWaitMs`. No-op when unset. Idempotent.
  *  Session crossings are recorded at the network level by wsIoTap. */
 export declare function installIoWait(target: IoPage | IoContext): void;
-/** One relayed TCP connection's crossing timer: a TCP relay in front of the session
- *  socket feeds it every chunk as it passes — `up` (browser -> gateway) with the time it
- *  arrived, `down` (gateway -> browser) with the time the relay DELIVERS it. It follows
- *  the WebSocket upgrade and frames (permessage-deflate with context takeover included),
- *  pairs each browser request with its reply by id, and records "cross" and "open"
- *  intervals to TIERLESS_IO_FILE (`close` records requests still unanswered when the
- *  connection closes). Returns null when that is unset. A connection that isn't a
- *  WebSocket upgrade is ignored. */
-export declare function wsIoTap(): {
+/** The fixture-seam form of patchPlaywrightPages' `initScript` for the session URL, for
+ *  suites on a sealed playwright (≥1.60): when TIERLESS_WS_URL is set, every page of
+ *  `context` gets it as the `tierlessWsUrl` localStorage override before its scripts run.
+ *  No-op when unset. Idempotent. */
+export declare function seedWsUrl(context: {
+    addInitScript(script: string): Promise<unknown>;
+}): Promise<void>;
+/** A relay's per-connection observer: `up` (browser -> server) with the time a chunk
+ *  arrived, `down` (server -> browser) with the time the relay DELIVERS it, `close` when
+ *  the browser's connection closes. */
+export interface IoTap {
     up(chunk: Buffer, at: number): void;
     down(chunk: Buffer, at: number): void;
     close(at: number): void;
-} | null;
+}
+/** One relayed TCP connection's crossing timer: a TCP relay in front of the session
+ *  socket feeds it every chunk as it passes. It follows the WebSocket upgrade and frames
+ *  (permessage-deflate with context takeover included), pairs each browser request with
+ *  its reply by id, and records "cross" and "open" intervals to TIERLESS_IO_FILE (`close`
+ *  records requests still unanswered when the connection closes). Returns null when that
+ *  is unset. A connection that isn't a WebSocket upgrade is ignored. */
+export declare function wsIoTap(): IoTap | null;
+/** The same timer for session sockets that ride HTTP/2 (RFC 8441 Extended CONNECT): a
+ *  TLS-terminating relay in front of an h2 server feeds it the connection's cleartext. It
+ *  reads the h2 frame layer, keeps when each browser stream's HEADERS arrived, and gives
+ *  the DATA of every stream `isWs` names to a socket timer of its own, opened at those
+ *  HEADERS. The h2 server says which streams are sockets: header blocks are HPACK-coded,
+ *  and the relay does not decode them. Returns null when TIERLESS_IO_FILE is unset. */
+export declare function h2WsIoTap(isWs: (stream: number) => boolean): IoTap | null;
 /** Total length of the union of [s, e) intervals, clipped to [from, to). */
 export declare function unionMs(intervals: Array<[number, number]>, from: number, to: number): number;

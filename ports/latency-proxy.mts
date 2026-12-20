@@ -28,7 +28,9 @@
 //   1069/1552/1704 ms here, 1159/1519/1722 kernel; the first of 6 x 1.17 MB ends at
 //   2005 here, 2532 kernel.
 import net from "node:net";
+import tls from "node:tls";
 import { appendFileSync } from "node:fs";
+import type { IoTap } from "tierless/playwright";
 
 export interface WireCounter { toServer: number; toClient: number }
 
@@ -155,15 +157,18 @@ class TcpSender {
  *  TIERLESS_LINK_STATS=<file> appends one JSON line per closed connection direction, one
  *  way after its receiver closed: relay port, dir, bytes, segments, handshakeMs (how long
  *  the handshake held its first byte), idleRestarts, maxCwnd. */
-// tap (optional): a per-connection observer of the relayed bytes — wsIoTap from
-// tierless/playwright times session crossings at the network level here, where a
-// browser-side frame event would wait for the page's main thread.
-type Tap = { up(chunk: Buffer, at: number): void; down(chunk: Buffer, at: number): void; close(at: number): void } | null;
-export function delayProxy(listen: number, target: number, oneWayMs: number, onWire?: WireCounter, link?: Link, tap?: () => Tap): net.Server {
+// tap (optional): a per-connection observer of the relayed bytes, given the upstream
+// socket — wsIoTap from tierless/playwright times session crossings at the network level
+// here, where a browser-side frame event would wait for the page's main thread.
+// tlsOptions (optional): the relay terminates TLS (HTTP/2 needs it in a browser) and
+// relays, shapes and taps the cleartext. The browser's TLS handshake is local, so its
+// round trip is not modeled, nor is the record overhead (about 2% on 1448-byte writes).
+export function delayProxy(listen: number, target: number, oneWayMs: number, onWire?: WireCounter, link?: Link,
+  tap?: (upstream: net.Socket) => IoTap | null, tlsOptions?: tls.TlsOptions): net.Server {
   const stats = link && process.env.TIERLESS_LINK_STATS;
-  const srv = net.createServer((cli) => {
+  const onConnection = (cli: net.Socket): void => {
     const up = net.connect(target, "127.0.0.1");
-    const t = tap?.() ?? null;
+    const t = tap?.(up) ?? null;
     const accepted = Date.now(), port = cli.localPort;           // the relay's port, for TIERLESS_LINK_STATS
     // Nagle would coalesce our small relayed writes against the peer's delayed ACK —
     // ~40 ms stalls PER MESSAGE that shaped runs would misread as round trips. The relay
@@ -221,7 +226,8 @@ export function delayProxy(listen: number, target: number, oneWayMs: number, onW
     relay(cli, up, "toServer");
     relay(up, cli, "toClient");
     up.on("error", () => cli.destroy());
-  });
+  };
+  const srv = tlsOptions ? tls.createServer(tlsOptions, onConnection) : net.createServer(onConnection);
   srv.listen(listen, "127.0.0.1");
   return srv;
 }

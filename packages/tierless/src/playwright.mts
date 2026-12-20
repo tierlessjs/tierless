@@ -618,22 +618,86 @@ export function installIoWait(target: IoPage | IoContext): void {
   } else ioPage(target as IoPage, record, ignore);
 }
 
+const WS_SEEDED = new WeakSet<object>();
+/** The fixture-seam form of patchPlaywrightPages' `initScript` for the session URL, for
+ *  suites on a sealed playwright (≥1.60): when TIERLESS_WS_URL is set, every page of
+ *  `context` gets it as the `tierlessWsUrl` localStorage override before its scripts run.
+ *  No-op when unset. Idempotent. */
+export async function seedWsUrl(context: { addInitScript(script: string): Promise<unknown> }): Promise<void> {
+  const url = process.env.TIERLESS_WS_URL;
+  if (!url || WS_SEEDED.has(context)) return;
+  WS_SEEDED.add(context);
+  await context.addInitScript("try { localStorage.setItem('tierlessWsUrl', " + JSON.stringify(url) + ") } catch {}");
+}
+
+/** A relay's per-connection observer: `up` (browser -> server) with the time a chunk
+ *  arrived, `down` (server -> browser) with the time the relay DELIVERS it, `close` when
+ *  the browser's connection closes. */
+export interface IoTap { up(chunk: Buffer, at: number): void; down(chunk: Buffer, at: number): void; close(at: number): void }
+
 /** One relayed TCP connection's crossing timer: a TCP relay in front of the session
- *  socket feeds it every chunk as it passes — `up` (browser -> gateway) with the time it
- *  arrived, `down` (gateway -> browser) with the time the relay DELIVERS it. It follows
- *  the WebSocket upgrade and frames (permessage-deflate with context takeover included),
- *  pairs each browser request with its reply by id, and records "cross" and "open"
- *  intervals to TIERLESS_IO_FILE (`close` records requests still unanswered when the
- *  connection closes). Returns null when that is unset. A connection that isn't a
- *  WebSocket upgrade is ignored. */
-export function wsIoTap(): { up(chunk: Buffer, at: number): void; down(chunk: Buffer, at: number): void; close(at: number): void } | null {
+ *  socket feeds it every chunk as it passes. It follows the WebSocket upgrade and frames
+ *  (permessage-deflate with context takeover included), pairs each browser request with
+ *  its reply by id, and records "cross" and "open" intervals to TIERLESS_IO_FILE (`close`
+ *  records requests still unanswered when the connection closes). Returns null when that
+ *  is unset. A connection that isn't a WebSocket upgrade is ignored. */
+export function wsIoTap(): IoTap | null {
+  const record = ioRecorder();
+  return record && socketTap(record, true);
+}
+
+/** The same timer for session sockets that ride HTTP/2 (RFC 8441 Extended CONNECT): a
+ *  TLS-terminating relay in front of an h2 server feeds it the connection's cleartext. It
+ *  reads the h2 frame layer, keeps when each browser stream's HEADERS arrived, and gives
+ *  the DATA of every stream `isWs` names to a socket timer of its own, opened at those
+ *  HEADERS. The h2 server says which streams are sockets: header blocks are HPACK-coded,
+ *  and the relay does not decode them. Returns null when TIERLESS_IO_FILE is unset. */
+export function h2WsIoTap(isWs: (stream: number) => boolean): IoTap | null {
   const record = ioRecorder();
   if (!record) return null;
+  const heads = new Map<number, number>();                // stream -> when its HEADERS arrived
+  const socks = new Map<number, IoTap>();
+  const ended = new Set<number>();
+  const end = (id: number, at: number): void => {
+    heads.delete(id);
+    const s = socks.get(id);
+    if (s) { s.close(at); socks.delete(id); ended.add(id); }
+  };
+  const side = (dir: "up" | "down") => {
+    let buf: Buffer = Buffer.alloc(0), preface = dir === "up" ? 24 : 0;   // the client's connection preface
+    return (chunk: Buffer, at: number): void => {
+      buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+      if (preface) { const n = Math.min(preface, buf.length); preface -= n; buf = buf.subarray(n); }
+      while (buf.length >= 9) {
+        const len = buf.readUIntBE(0, 3), type = buf[3], flags = buf[4], id = buf.readUInt32BE(5) & 0x7fffffff;
+        if (buf.length < 9 + len) return;
+        const body = buf.subarray(9, 9 + len);
+        buf = buf.subarray(9 + len);
+        if (type === 0x1 && dir === "up" && !heads.has(id)) heads.set(id, at);
+        if (type === 0x0 && !ended.has(id)) {
+          let s = socks.get(id);
+          if (!s && isWs(id)) { s = socketTap(record, false, heads.get(id) ?? at); socks.set(id, s); }
+          // PADDED: a pad-length byte leads, that many pad bytes trail
+          if (s) s[dir](flags & 0x8 ? body.subarray(1, body.length - body[0]) : body, at);
+        }
+        if (((type === 0x0 || type === 0x1) && flags & 0x1) || type === 0x3) end(id, at);   // END_STREAM, RST_STREAM
+      }
+    };
+  };
+  const up = side("up"), down = side("down");
+  return { up, down, close: (at) => { for (const id of [...socks.keys()]) end(id, at); } };
+}
+
+// One websocket's timer. `upgrade`: its bytes start with the HTTP/1.1 upgrade (a socket
+// on its own TCP connection). Without it they start at the first frame (a socket on an h2
+// stream, whose handshake rode HEADERS frames): `opened` is when the browser asked for
+// it, and RSV1 alone marks a compressed frame (RFC 7692 sets it only once negotiated).
+function socketTap(record: IoRecord, upgrade: boolean, openedAt = -1): IoTap {
   const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
-  let deflate = false, dead = false, opened = -1, first = true;
+  let deflate = !upgrade, dead = false, opened = openedAt, first = true;
   const pending = new Map<string, [number, string]>();
   const side = (onMessage: (msg: Buffer, at: number) => void) => {
-    let buf = Buffer.alloc(0), http = true, parts: Buffer[] = [], compressed = false, window = Buffer.alloc(0);
+    let buf = Buffer.alloc(0), http = upgrade, parts: Buffer[] = [], compressed = false, window = Buffer.alloc(0);
     // chunks wait in `more` until buf can hold the `need` bytes parsing waits for: joining
     // every chunk into buf would copy a large frame once per TCP segment
     let more: Buffer[] = [], moreN = 0, need = 0;
