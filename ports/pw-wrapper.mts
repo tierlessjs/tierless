@@ -56,11 +56,13 @@ export default {
   use: {
     ...anchored.use,
     ...(process.env.BASE_URL ? { baseURL: process.env.BASE_URL } : {}),
-    // an https origin is the HTTP/2 relay's self-signed certificate (ports/h2-front.mts).
-    // The launch flag also covers contexts a test makes itself (browser.newPage()), which
-    // on playwright >=1.60 get none of these \`use\` options.
-    ...(process.env.TIERLESS_BASE_URL?.startsWith("https:") ? { ignoreHTTPSErrors: true,
-      launchOptions: { ...anchored.use?.launchOptions, args: [...(anchored.use?.launchOptions?.args || []), "--ignore-certificate-errors"] } } : {}),
+    // TIERLESS_TRUST_FLAG: the Chromium flag that trusts the HTTP/2 relay's self-signed
+    // certificate (ports/latency-proxy.mts relayCert). A launch flag, so it also covers
+    // contexts a test makes itself (browser.newPage()), which on playwright >=1.60 get none
+    // of these \`use\` options. ignoreHTTPSErrors is for Playwright's node-side client
+    // (page.request); on its own it would leave Chromium's HTTP cache off (relayCert).
+    ...(process.env.TIERLESS_TRUST_FLAG ? { ignoreHTTPSErrors: true,
+      launchOptions: { ...anchored.use?.launchOptions, args: [...(anchored.use?.launchOptions?.args || []), process.env.TIERLESS_TRUST_FLAG] } } : {}),
     // recording costs sit inside every measured duration — off on measured runs,
     // identically in both arms (some suites record unconditionally, e.g. n8n trace:'on')
     ...(process.env.TIERLESS_MEASURE_OUT ? { trace: "off", video: "off", screenshot: "off" } : {}),

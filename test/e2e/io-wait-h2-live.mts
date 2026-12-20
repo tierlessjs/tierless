@@ -11,10 +11,14 @@
 //   permessage-deflate passes the bridge, and compressed replies decode in sequence
 //   HTTP fetches on the same connection are timed as before, and never read as crossings
 //   a request still unanswered when the page closes its socket counts until the close
+//   the browser TRUSTS the relay's certificate, so its HTTP cache works (a 304 on reload)
+//   the page server sees the browser's scheme and host; gateway HTTP paths reach the gateway
+//   an HTTP/1.1 client is served through the same TLS port
 //
 // Run:  node test/e2e/io-wait-h2-live.mts        (needs Playwright Chromium and openssl)
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { execSync } from "node:child_process";
+import https from "node:https";
+import type { TLSSocket } from "node:tls";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +27,7 @@ import { fileURLToPath } from "node:url";
 import { attachTierless, WS_PATH } from "tierless/server";
 import { restResources } from "tierless/adapt";
 import { installIoWait, unionMs, h2WsIoTap } from "tierless/playwright";
-import { delayProxy } from "../../ports/latency-proxy.mts";
+import { delayProxy, relayCert } from "../../ports/latency-proxy.mts";
 import { h2Front } from "../../ports/h2-front.mts";
 import { makeCheck } from "../lib/check.mts";
 import { launch } from "../lib/pw.mts";
@@ -34,7 +38,7 @@ const ONE_WAY = 20;
 const dir = mkdtempSync(path.join(tmpdir(), "tierless-io-h2-"));
 const IO = path.join(dir, "io.txt");
 process.env.TIERLESS_IO_FILE = IO;
-execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${dir}/k.pem -out ${dir}/c.pem -days 1 -subj /CN=localhost`, { stdio: "ignore" });
+const { key, cert, trustFlag } = relayCert(dir);
 
 const BIG = JSON.stringify({ rows: Array.from({ length: 4000 }, (_, i) => ({ id: "org.keycloak.provider." + i, help: "descriptive help text " + (i % 29) })) });
 const slow = (req: IncomingMessage, res: ServerResponse): boolean => {
@@ -59,7 +63,7 @@ attachTierless(gwHttp, {
 const gwPort = await listen(gwHttp);
 
 const PKG = fileURLToPath(new URL("../../packages/tierless/src/", import.meta.url));
-const html = `<!doctype html><html><body><script type="module">
+const html = `<!doctype html><html><body><script src="/cached.js"></script><script type="module">
   import { configureTierless, sessionExec } from "/pkg/browser.mjs";
   configureTierless({ url: "wss://" + location.host + "${WS_PATH}" });
   const exec = sessionExec();
@@ -68,10 +72,16 @@ const html = `<!doctype html><html><body><script type="module">
   window.f = (url) => fetch(url).then((r) => r.json());
   window.busy = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
 </script></body></html>`;
+let revalidated = 0;
 const pages = createServer((req, res) => {
   if (slow(req, res)) return;
   const p = (req.url ?? "").split("?")[0];
   if (p === "/fwd") { res.end(req.headers["x-forwarded-proto"] + " " + req.headers["x-forwarded-host"]); return; }
+  if (p === "/cached.js") {                                     // revalidated on every use, as Keycloak's dev-mode assets are
+    res.setHeader("etag", "\"v1\""); res.setHeader("cache-control", "no-cache"); res.setHeader("content-type", "text/javascript");
+    if (req.headers["if-none-match"] === "\"v1\"") { revalidated++; res.statusCode = 304; res.end(); } else res.end("window.cached = 1;");
+    return;
+  }
   if (p.startsWith("/pkg/") && !p.includes("..")) {
     try { res.setHeader("content-type", "text/javascript"); res.end(readFileSync(PKG + p.slice(5))); }
     catch { res.statusCode = 404; res.end(); }
@@ -79,16 +89,15 @@ const pages = createServer((req, res) => {
 });
 const pagePort = await listen(pages);
 
-const front = h2Front({ listen: 0, page: pagePort, gateway: gwPort });
-await once(front.server, "listening");
-const frontPort = (front.server.address() as { port: number }).port;
-const relay = delayProxy(0, frontPort, ONE_WAY, undefined, undefined,
-  (up) => h2WsIoTap((id) => front.isWs(up.localPort!, id)),
-  { key: readFileSync(`${dir}/k.pem`), cert: readFileSync(`${dir}/c.pem`), ALPNProtocols: ["h2"] });
+const front = h2Front({ listen: 0, listenH1: 0, page: pagePort, gateway: gwPort });
+await Promise.all([once(front.server, "listening"), once(front.h1, "listening")]);
+const port = (s: { address(): unknown }): number => (s.address() as { port: number }).port;
+const relay = delayProxy(0, (cli) => ((cli as TLSSocket).alpnProtocol === "h2" ? port(front.server) : port(front.h1)), ONE_WAY, undefined, undefined,
+  (up) => h2WsIoTap((id) => front.isWs(up.localPort!, id)), { key, cert, ALPNProtocols: ["h2", "http/1.1"] });
 await once(relay, "listening");
 let accepts = 0;
 relay.on("secureConnection", () => { accepts++; });
-const origin = "https://localhost:" + (relay.address() as { port: number }).port;
+const origin = "https://localhost:" + port(relay);
 
 const lines = (): string[] => readFileSync(IO, "utf8").trim().split("\n").filter(Boolean);
 const intervals = (): Array<[number, number]> => lines().map((l) => l.split(" ").map(Number) as [number, number]);
@@ -104,8 +113,8 @@ const measure = async (script: string): Promise<number> => {
 const near = (got: number, want: number): boolean => got >= want - 5 && got <= want + 60;
 const RTT = 2 * ONE_WAY;
 
-const browser = await launch(["--ignore-certificate-errors"]);
-const context = await browser.newContext({ ignoreHTTPSErrors: true });
+const browser = await launch([trustFlag]);
+const context = await browser.newContext();
 installIoWait(context);
 const page = await context.newPage();
 await page.goto(origin + "/");
@@ -144,6 +153,9 @@ check("five large compressed replies in a row each pair with their request (cont
   await settle();
   const un = lines().filter((l) => l.includes(":unanswered")).map((l) => { const [s, e] = l.split(" ").map(Number); return [s - t0, e - s]; });
   check("a second page's socket rides the same connection", accepts === 1 && front.counts.sockets === 2, `accepts ${accepts}, sockets ${front.counts.sockets}`);
+  // --ignore-certificate-errors loads the page too, but Chromium then stores nothing in its
+  // HTTP cache: the second page would download the script again, with no validator
+  check("the certificate is trusted, so the HTTP cache works: the second page revalidated its script (304)", revalidated === 1, revalidated + " conditional request(s)");
   check("a request still unanswered when the page closes its stream counts until the close (~300 ms)", un.length === 1 && un[0][1] >= 280 && un[0][1] <= 400, JSON.stringify(un));
 }
 
@@ -155,9 +167,14 @@ check("five large compressed replies in a row each pair with their request (cont
   check("the page server sees the browser's scheme and host", fwd === "https " + new URL(origin).host, fwd);
   const gw = await page.evaluate(`fetch('${WS_PATH}/reseal').then((r) => r.text())`);
   check("an HTTP request under the session path reaches the gateway", gw === "gw", gw);
+  // Playwright's node-side client (page.request) negotiates HTTP/1.1: the relay routes it by ALPN
+  const h1 = await new Promise<string>((resolve) => {
+    https.get(origin + "/fwd", { rejectUnauthorized: false }, (res) => { let b = ""; res.on("data", (c) => { b += String(c); }); res.on("end", () => resolve(b)); }).on("error", (e) => resolve("error: " + e.message));
+  });
+  check("an HTTP/1.1 client is served through the same TLS port", h1 === "https " + new URL(origin).host && front.counts.h1 === 1 && front.counts.refused === 0, `${h1}; h1 ${front.counts.h1}, refused ${front.counts.refused}`);
 }
 
 await browser.close();
-for (const s of [backend, gwHttp, pages, front.server, relay]) s.close();
+for (const s of [backend, gwHttp, pages, front.server, front.h1, relay]) s.close();
 console.log(`\n${ok() ? "PASS" : "FAIL"} — I/O wait over HTTP/2: the socket rides the page's connection and its crossings are timed from the h2 frames`);
 process.exit(ok() ? 0 : 1);

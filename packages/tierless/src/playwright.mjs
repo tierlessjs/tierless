@@ -581,12 +581,14 @@ export function wsIoTap() {
     const record = ioRecorder();
     return record && socketTap(record, true);
 }
+const H2_PREFACE = Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", "latin1"); // RFC 9113 section 3.4
 /** The same timer for session sockets that ride HTTP/2 (RFC 8441 Extended CONNECT): a
  *  TLS-terminating relay in front of an h2 server feeds it the connection's cleartext. It
  *  reads the h2 frame layer, keeps when each browser stream's HEADERS arrived, and gives
  *  the DATA of every stream `isWs` names to a socket timer of its own, opened at those
  *  HEADERS. The h2 server says which streams are sockets: header blocks are HPACK-coded,
- *  and the relay does not decode them. Returns null when TIERLESS_IO_FILE is unset. */
+ *  and the relay does not decode them. A connection that doesn't open with the HTTP/2
+ *  client preface is ignored. Returns null when TIERLESS_IO_FILE is unset. */
 export function h2WsIoTap(isWs) {
     const record = ioRecorder();
     if (!record)
@@ -603,14 +605,22 @@ export function h2WsIoTap(isWs) {
             ended.add(id);
         }
     };
+    let h2 = true; // until the client's first bytes say otherwise
     const side = (dir) => {
-        let buf = Buffer.alloc(0), preface = dir === "up" ? 24 : 0; // the client's connection preface
+        let buf = Buffer.alloc(0), preface = dir === "up" ? H2_PREFACE.length : 0;
         return (chunk, at) => {
+            if (!h2)
+                return;
             buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
             if (preface) {
-                const n = Math.min(preface, buf.length);
-                preface -= n;
-                buf = buf.subarray(n);
+                if (buf.length < preface)
+                    return;
+                if (!buf.subarray(0, preface).equals(H2_PREFACE)) {
+                    h2 = false;
+                    return;
+                }
+                buf = buf.subarray(preface);
+                preface = 0;
             }
             while (buf.length >= 9) {
                 const len = buf.readUIntBE(0, 3), type = buf[3], flags = buf[4], id = buf.readUInt32BE(5) & 0x7fffffff;

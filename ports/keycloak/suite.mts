@@ -8,12 +8,13 @@
 //
 // Their config declares chromium AND firefox projects and no webServer (boot.mts owns
 // the stack either way); measured arms run chromium only, as every other port does.
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
+import type { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
-import { delayProxy, makeLink, type WireCounter } from "../latency-proxy.mts";
+import { delayProxy, makeLink, relayCert, type WireCounter } from "../latency-proxy.mts";
 import { h2Front, type H2Front } from "../h2-front.mts";
 import { httpLogProxy } from "../http-log-proxy.mts";
 import { writeSuiteConfig } from "../pw-wrapper.mts";
@@ -109,16 +110,17 @@ let front: H2Front | undefined;
 if (RTT) {
   const link = BPS ? makeLink(BPS) : undefined;
   if (H2) {
-    const key = path.join(WORK, "tls-key.pem"), cert = path.join(WORK, "tls-cert.pem");
-    if (!existsSync(cert)) execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "3650", "-subj", "/CN=localhost"], { stdio: "ignore" });
-    const f = h2Front({ listen: 18444, page: 8080, gateway: 8180 });
-    f.server.unref();
+    const { key, cert, trustFlag } = relayCert(WORK);
+    const f = h2Front({ listen: 18444, listenH1: 18445, page: 8080, gateway: 8180 });
+    f.server.unref(); f.h1.unref();
     front = f;
-    delayProxy(18443, 18444, RTT / 2, undefined, link, (up) => h2WsIoTap((id) => f.isWs(up.localPort!, id)),
-      { key: readFileSync(key), cert: readFileSync(cert), ALPNProtocols: ["h2"] }).unref();
+    // the relay routes by the protocol each client negotiated: browsers take h2
+    delayProxy(18443, (cli) => ((cli as TLSSocket).alpnProtocol === "h2" ? 18444 : 18445), RTT / 2, undefined, link,
+      (up) => h2WsIoTap((id) => f.isWs(up.localPort!, id)), { key, cert, ALPNProtocols: ["h2", "http/1.1"] }).unref();
     pageUrl = "https://localhost:18443";
     process.env.TIERLESS_WS_URL = "wss://localhost:18443/__tierless";
-    console.log(`RTT injection over HTTP/2: ${RTT} ms via 18443 (TLS) -> 18444 (h2 front) -> 8080 page, 8180 sockets`);
+    process.env.TIERLESS_TRUST_FLAG = trustFlag;          // the suite's browser trusts the relay's certificate (pw-wrapper.mts)
+    console.log(`RTT injection over HTTP/2: ${RTT} ms via 18443 (TLS) -> 18444 (h2 front; 18445 for HTTP/1.1 clients) -> 8080 page, 8180 sockets`);
   } else {
     delayProxy(18080, 8080, RTT / 2, undefined, link).unref();
     delayProxy(18180, 8180, RTT / 2, undefined, link, wsIoTap).unref();   // the session socket: crossings timed here
@@ -166,6 +168,6 @@ const code = await new Promise<number>((resolve) => {
   suite.on("exit", (c) => resolve(c ?? 1));
 });
 app.close();
-if (front) console.log(`h2 front: ${front.counts.requests} requests, ${front.counts.sockets} sockets (${front.counts.deflated} deflated)`);
+if (front) console.log(`h2 front: ${front.counts.requests} requests (${front.counts.h1} over HTTP/1.1), ${front.counts.sockets} sockets (${front.counts.deflated} deflated, ${front.counts.refused} refused off HTTP/2)`);
 console.log(`\nmeasured arm (${VARIANT}): ${path.relative(process.cwd(), OUT)}`);
 process.exitCode = code;

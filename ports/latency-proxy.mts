@@ -29,7 +29,10 @@
 //   2005 here, 2532 kernel.
 import net from "node:net";
 import tls from "node:tls";
-import { appendFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { X509Certificate, createHash } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import type { IoTap } from "tierless/playwright";
 
 export interface WireCounter { toServer: number; toClient: number }
@@ -163,11 +166,13 @@ class TcpSender {
 // tlsOptions (optional): the relay terminates TLS (HTTP/2 needs it in a browser) and
 // relays, shapes and taps the cleartext. The browser's TLS handshake is local, so its
 // round trip is not modeled, nor is the record overhead (about 2% on 1448-byte writes).
-export function delayProxy(listen: number, target: number, oneWayMs: number, onWire?: WireCounter, link?: Link,
+// target may be a function of the client's socket: a TLS relay picks the upstream by the
+// protocol the client negotiated (ALPN), as a reverse proxy does.
+export function delayProxy(listen: number, target: number | ((client: net.Socket) => number), oneWayMs: number, onWire?: WireCounter, link?: Link,
   tap?: (upstream: net.Socket) => IoTap | null, tlsOptions?: tls.TlsOptions): net.Server {
   const stats = link && process.env.TIERLESS_LINK_STATS;
   const onConnection = (cli: net.Socket): void => {
-    const up = net.connect(target, "127.0.0.1");
+    const up = net.connect(typeof target === "number" ? target : target(cli), "127.0.0.1");
     const t = tap?.(up) ?? null;
     const accepted = Date.now(), port = cli.localPort;           // the relay's port, for TIERLESS_LINK_STATS
     // Nagle would coalesce our small relayed writes against the peer's delayed ACK —
@@ -230,4 +235,17 @@ export function delayProxy(listen: number, target: number, oneWayMs: number, onW
   const srv = tlsOptions ? tls.createServer(tlsOptions, onConnection) : net.createServer(onConnection);
   srv.listen(listen, "127.0.0.1");
   return srv;
+}
+
+/** A self-signed localhost certificate for a TLS relay, made once in `dir` (openssl), and
+ *  the Chromium launch flag that TRUSTS it, by its public-key hash. Trusted, not ignored:
+ *  under an ignored certificate error (--ignore-certificate-errors, or Playwright's
+ *  ignoreHTTPSErrors alone) Chromium stores nothing in its HTTP cache, so every page load
+ *  downloads again the scripts a deployment's browser revalidates with a 304. */
+export function relayCert(dir: string): { key: Buffer; cert: Buffer; trustFlag: string } {
+  const keyFile = path.join(dir, "tls-key.pem"), certFile = path.join(dir, "tls-cert.pem");
+  if (!existsSync(certFile)) execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyFile, "-out", certFile, "-days", "3650", "-subj", "/CN=localhost"], { stdio: "ignore" });
+  const cert = readFileSync(certFile);
+  const spki = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
+  return { key: readFileSync(keyFile), cert, trustFlag: "--ignore-certificate-errors-spki-list=" + createHash("sha256").update(spki).digest("base64") };
 }

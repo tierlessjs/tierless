@@ -5,6 +5,8 @@
 // that arrives as an Extended CONNECT stream (RFC 8441) to the session gateway as a
 // plain HTTP/1.1 upgrade. Both carry RFC 6455 frames, so after the handshake the bridge
 // copies bytes and permessage-deflate passes through as negotiated with the gateway.
+// A second listener proxies the clients that negotiated HTTP/1.1 (the relay routes by
+// ALPN): Playwright's node-side client (page.request) speaks nothing else.
 //
 // The browser then reaches page and session over ONE TCP connection per context, as it
 // does behind a real HTTP/2 deployment, so the socket's first reply no longer starts a
@@ -23,15 +25,19 @@ type Headers = Record<string, string | string[] | number | undefined>;
 
 export interface H2Front {
   server: http2.Http2Server;
+  /** The listener for clients that negotiated HTTP/1.1. */
+  h1: http.Server;
   /** Whether `stream` on the connection from relay port `relayPort` is a WebSocket. */
   isWs(relayPort: number, stream: number): boolean;
-  /** Requests proxied, sockets bridged, and sockets whose handshake took permessage-deflate. */
-  counts: { requests: number; sockets: number; deflated: number };
+  /** Requests proxied (`h1` of them over HTTP/1.1), sockets bridged, sockets whose
+   *  handshake took permessage-deflate, and WebSocket upgrades refused on the HTTP/1.1
+   *  listener: a browser socket that did not ride its page's HTTP/2 connection. */
+  counts: { requests: number; h1: number; sockets: number; deflated: number; refused: number };
 }
 
-export function h2Front({ listen, page, gateway }: { listen: number; page: number; gateway?: number }): H2Front {
+export function h2Front({ listen, listenH1, page, gateway }: { listen: number; listenH1: number; page: number; gateway?: number }): H2Front {
   const sockets = new Map<number, Set<number>>();         // relay port -> its socket streams
-  const counts = { requests: 0, sockets: 0, deflated: 0 };
+  const counts = { requests: 0, h1: 0, sockets: 0, deflated: 0, refused: 0 };
   const agent = new http.Agent({ keepAlive: true });
   const server = http2.createServer({ settings: { enableConnectProtocol: true } });
   server.on("session", (session) => {
@@ -39,20 +45,23 @@ export function h2Front({ listen, page, gateway }: { listen: number; page: numbe
     session.on("close", () => sockets.delete(port));
   });
 
-  const proxy = (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders): void => {
+  // one request to the page server, or to the gateway for its own HTTP paths (the reseal
+  // fetch), which share the origin as its sockets do
+  const upstream = (method: string, path: string, authority: string | undefined, headers: Headers, onResponse: (res: http.IncomingMessage) => void): http.ClientRequest => {
     counts.requests++;
     // the TLS relay in front makes every request https; the page server builds its
     // redirects from these, as behind any TLS-terminating proxy
-    const out: Headers = { host: headers[":authority"], "x-forwarded-proto": "https", "x-forwarded-host": headers[":authority"] };
+    const out: Headers = { host: authority, "x-forwarded-proto": "https", "x-forwarded-host": authority };
     for (const [k, v] of Object.entries(headers)) if (!k.startsWith(":") && !HOP.has(k)) out[k] = v;
-    const p = String(headers[":path"]);
+    return http.request({ host: "127.0.0.1", port: gateway && (path === WS_PATH || path.startsWith(WS_PATH + "/")) ? gateway : page, method, path, headers: out as http.OutgoingHttpHeaders, agent }, onResponse);
+  };
+  const backHeaders = (res: http.IncomingMessage): Headers => Object.fromEntries(Object.entries(res.headers).filter(([k]) => !HOP.has(k)));
+
+  const proxy = (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders): void => {
     let done = false;
-    // the gateway's own HTTP endpoints (the reseal fetch) share the origin, as sockets do
-    const req = http.request({ host: "127.0.0.1", port: gateway && (p === WS_PATH || p.startsWith(WS_PATH + "/")) ? gateway : page, method: headers[":method"], path: headers[":path"], headers: out as http.OutgoingHttpHeaders, agent }, (res) => {
-      const back: Headers = { ":status": res.statusCode };
-      for (const [k, v] of Object.entries(res.headers)) if (!HOP.has(k)) back[k] = v;
+    const req = upstream(String(headers[":method"]), String(headers[":path"]), headers[":authority"], headers, (res) => {
       res.on("end", () => { done = true; });
-      try { stream.respond(back as http2.OutgoingHttpHeaders); } catch { res.destroy(); return; }
+      try { stream.respond({ ":status": res.statusCode, ...backHeaders(res) } as http2.OutgoingHttpHeaders); } catch { res.destroy(); return; }
       res.pipe(stream);
     });
     req.on("error", () => {
@@ -60,9 +69,25 @@ export function h2Front({ listen, page, gateway }: { listen: number; page: numbe
       if (stream.headersSent) stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
       else { stream.respond({ ":status": 502 }); stream.end(); }
     });
+    stream.on("error", () => req.destroy());
     stream.on("close", () => { if (!done) req.destroy(); });
     stream.pipe(req);
   };
+
+  const h1 = http.createServer((req, res) => {
+    counts.h1++;
+    let done = false;
+    const out = upstream(req.method!, req.url!, req.headers.host, req.headers, (back) => {
+      back.on("end", () => { done = true; });
+      res.writeHead(back.statusCode!, backHeaders(back) as http.OutgoingHttpHeaders);
+      back.pipe(res);
+    });
+    out.on("error", () => { if (res.headersSent) res.destroy(); else { res.statusCode = 502; res.end(); } });
+    res.on("close", () => { if (!done) out.destroy(); });
+    req.pipe(out);
+  });
+  // a WebSocket here is a browser socket that opened its own connection
+  h1.on("upgrade", (_req, socket) => { counts.refused++; socket.destroy(); });
 
   const bridge = (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders): void => {
     counts.sockets++;
@@ -103,5 +128,6 @@ export function h2Front({ listen, page, gateway }: { listen: number; page: numbe
   // a server's streams are server streams; @types/node types the event's argument as the base class
   server.on("stream", (s, headers) => { const stream = s as http2.ServerHttp2Stream; (isWebSocketConnect(headers) ? bridge : proxy)(stream, headers); });
   server.listen(listen, "127.0.0.1");
-  return { server, counts, isWs: (relayPort, id) => !!sockets.get(relayPort)?.has(id) };
+  h1.listen(listenH1, "127.0.0.1");
+  return { server, h1, counts, isWs: (relayPort, id) => !!sockets.get(relayPort)?.has(id) };
 }

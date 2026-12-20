@@ -130,7 +130,8 @@ export declare function wsIoTap(): IoTap | null;
  *  reads the h2 frame layer, keeps when each browser stream's HEADERS arrived, and gives
  *  the DATA of every stream `isWs` names to a socket timer of its own, opened at those
  *  HEADERS. The h2 server says which streams are sockets: header blocks are HPACK-coded,
- *  and the relay does not decode them. Returns null when TIERLESS_IO_FILE is unset. */
+ *  and the relay does not decode them. A connection that doesn't open with the HTTP/2
+ *  client preface is ignored. Returns null when TIERLESS_IO_FILE is unset. */
 export declare function h2WsIoTap(isWs: (stream: number) => boolean): IoTap | null;
 /** Total length of the union of [s, e) intervals, clipped to [from, to). */
 export declare function unionMs(intervals: Array<[number, number]>, from: number, to: number): number;
