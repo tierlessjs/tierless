@@ -7,7 +7,9 @@
 //
 // Playwright loads the config in the runner AND in every worker process, so the class
 // patch reaches every page of every worker; TIERLESS_WS_URL (shaped runs) rides an
-// init script into each context as the adapt-auto localStorage override.
+// init script into each context as the adapt-auto localStorage override. Playwright 1.60
+// and later is sealed against the class patch: there a test patch calls installIoWait and
+// seedWsUrl (tierless/playwright) at the suite's own login seam.
 import { writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

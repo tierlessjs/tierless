@@ -14,6 +14,8 @@
 //   the browser TRUSTS the relay's certificate, so its HTTP cache works (a 304 on reload)
 //   the page server sees the browser's scheme and host; gateway HTTP paths reach the gateway
 //   an HTTP/1.1 client is served through the same TLS port
+//   a request larger than the h2 flow-control window is timed from its first byte
+// The relay runs the measured runs' line: 20 Mbit/s, 40 ms one way, the TCP sender.
 //
 // Run:  node test/e2e/io-wait-h2-live.mts        (needs Playwright Chromium and openssl)
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -27,13 +29,13 @@ import { fileURLToPath } from "node:url";
 import { attachTierless, WS_PATH } from "tierless/server";
 import { restResources } from "tierless/adapt";
 import { installIoWait, unionMs, h2WsIoTap } from "tierless/playwright";
-import { delayProxy, relayCert } from "../../ports/latency-proxy.mts";
+import { delayProxy, makeLink, relayCert } from "../../ports/latency-proxy.mts";
 import { h2Front } from "../../ports/h2-front.mts";
 import { makeCheck } from "../lib/check.mts";
 import { launch } from "../lib/pw.mts";
 
 const { check, ok } = makeCheck();
-const ONE_WAY = 20;
+const ONE_WAY = 40;
 
 const dir = mkdtempSync(path.join(tmpdir(), "tierless-io-h2-"));
 const IO = path.join(dir, "io.txt");
@@ -44,6 +46,7 @@ const BIG = JSON.stringify({ rows: Array.from({ length: 4000 }, (_, i) => ({ id:
 const slow = (req: IncomingMessage, res: ServerResponse): boolean => {
   const u = new URL(req.url ?? "/", "http://x");
   if (u.pathname === "/big") { res.setHeader("content-type", "application/json"); res.end(BIG); return true; }
+  if (u.pathname === "/sink") { req.resume(); req.on("end", () => { res.setHeader("content-type", "application/json"); res.end("{\"ok\":true}"); }); return true; }
   if (u.pathname !== "/slow") return false;
   setTimeout(() => { res.setHeader("content-type", "application/json"); res.end("{\"ok\":true}"); }, Number(u.searchParams.get("ms")));
   return true;
@@ -69,6 +72,15 @@ const html = `<!doctype html><html><body><script src="/cached.js"></script><scri
   const exec = sessionExec();
   window.cross = (ms) => exec({ op: "resource", tier: "server", name: "api.get", args: ["/slow?ms=" + ms] }).then((e) => e && e.status);
   window.crossPath = (p) => exec({ op: "resource", tier: "server", name: "api.get", args: [p] });
+  // a request of n random characters (deflate leaves about 3/4 of them), and how long the page waited for it
+  window.crossPost = async (n) => {
+    const a = new Uint8Array(n);
+    for (let o = 0; o < n; o += 65536) crypto.getRandomValues(a.subarray(o, o + 65536));
+    const body = Array.from(a, (b) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[b & 63]).join("");
+    const t = performance.now();
+    await exec({ op: "resource", tier: "server", name: "api.post", args: ["/sink", body] });
+    return performance.now() - t;
+  };
   window.f = (url) => fetch(url).then((r) => r.json());
   window.busy = (ms) => { const t = performance.now(); while (performance.now() - t < ms); };
 </script></body></html>`;
@@ -92,7 +104,7 @@ const pagePort = await listen(pages);
 const front = h2Front({ listen: 0, listenH1: 0, page: pagePort, gateway: gwPort });
 await Promise.all([once(front.server, "listening"), once(front.h1, "listening")]);
 const port = (s: { address(): unknown }): number => (s.address() as { port: number }).port;
-const relay = delayProxy(0, (cli) => ((cli as TLSSocket).alpnProtocol === "h2" ? port(front.server) : port(front.h1)), ONE_WAY, undefined, undefined,
+const relay = delayProxy(0, (cli) => ((cli as TLSSocket).alpnProtocol === "h2" ? port(front.server) : port(front.h1)), ONE_WAY, undefined, makeLink(20e6),
   (up) => h2WsIoTap((id) => front.isWs(up.localPort!, id)), { key, cert, ALPNProtocols: ["h2", "http/1.1"] });
 await once(relay, "listening");
 let accepts = 0;
@@ -114,7 +126,7 @@ const near = (got: number, want: number): boolean => got >= want - 5 && got <= w
 const RTT = 2 * ONE_WAY;
 
 const browser = await launch([trustFlag]);
-const context = await browser.newContext();
+const context = await browser.newContext({ ignoreHTTPSErrors: true });   // as the measured runs set it, for page.request (pw-wrapper.mts)
 installIoWait(context);
 const page = await context.newPage();
 await page.goto(origin + "/");
@@ -141,6 +153,18 @@ const before = lines().length;
 await measure("(async () => { for (let k = 0; k < 5; k++) await crossPath('/big'); })()");
 const bigs = lines().slice(before).filter((l) => l.includes("cross exec:api.get(/big)"));
 check("five large compressed replies in a row each pair with their request (context takeover decodes)", bigs.length === 5, bigs.length + " recorded");
+
+{
+  // 200,000 random characters are about 150 KB on the wire: more than the front's 65,535-byte
+  // stream window, so the browser sends them over several round trips. The wait starts at
+  // the first byte; timed from the last, this crossing read one round trip.
+  await settle();
+  const t0 = Date.now();
+  const waited = await page.evaluate("crossPost(200000)") as number;
+  await settle();
+  const recorded = unionMs(intervals(), t0, Date.now());
+  check("a request larger than the flow-control window is timed from its first byte (its upload counts)", waited > 3 * RTT && recorded >= waited - 15 && recorded <= waited + 5, `page waited ${Math.round(waited)} ms, recorded ${recorded} ms`);
+}
 
 {
   const p2 = await context.newPage();
@@ -171,7 +195,9 @@ check("five large compressed replies in a row each pair with their request (cont
   const h1 = await new Promise<string>((resolve) => {
     https.get(origin + "/fwd", { rejectUnauthorized: false }, (res) => { let b = ""; res.on("data", (c) => { b += String(c); }); res.on("end", () => resolve(b)); }).on("error", (e) => resolve("error: " + e.message));
   });
-  check("an HTTP/1.1 client is served through the same TLS port", h1 === "https " + new URL(origin).host && front.counts.h1 === 1 && front.counts.refused === 0, `${h1}; h1 ${front.counts.h1}, refused ${front.counts.refused}`);
+  check("an HTTP/1.1 client is served through the same TLS port", h1 === "https " + new URL(origin).host && front.counts.h1 === 1, `${h1}; h1 ${front.counts.h1}`);
+  const { failed, rejected, refused } = front.counts;
+  check("the front saw nothing fail: no broken upstream, no socket rejected or off HTTP/2", failed + rejected + refused === 0, JSON.stringify(front.counts));
 }
 
 await browser.close();

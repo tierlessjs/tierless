@@ -197,16 +197,18 @@ export function delayProxy(listen: number, target: number | ((client: net.Socket
           const { chunk } = q.shift()!;
           if (chunk === null) end = true;
           else if (link) out.push(chunk);
-          else if (to.writable) to.write(chunk);
+          else { if (to.writable) to.write(chunk); out.push(chunk); }
         }
-        if (out.length && to.writable) to.write(out.length === 1 ? out[0] : Buffer.concat(out));
+        if (link && out.length && to.writable) to.write(out.length === 1 ? out[0] : Buffer.concat(out));
+        // the tap gets the time of the WRITE, after it: a timer fires up to 1 ms past the
+        // modeled time, and the browser's own request timing includes that
+        if (t && dir === "toClient") for (const chunk of out) t.down(chunk, now);
         if (end) to.end();
-        if (q.length) timer = setTimeout(drain, q[0].due - now);
+        if (q.length) timer = setTimeout(drain, Math.ceil(q[0].due - now));
       };
       const deliver = (due: number, chunk: Buffer | null): number => {
         due = Math.max(due, q.length ? q[q.length - 1].due : 0);   // never before an earlier chunk
         q.push({ due, chunk });
-        if (t && chunk && dir === "toClient") t.down(chunk, due);   // down: when the browser gets it
         if (!timer) drain();
         return due;
       };

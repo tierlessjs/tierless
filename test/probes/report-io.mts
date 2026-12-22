@@ -1,7 +1,7 @@
 // ports/report-io.mts on synthetic rows: the per-test median over rounds is what gets
 // summed, a test counts only if it passed in every run of both arms, labelled intervals
 // beside the rows replace a row's ioWaitMs, the sum is split by spec directory, and a
-// regex leaves intervals out by label.
+// regex leaves intervals out by label, and --cross-end ends every crossing later.
 //
 // Run:  node test/probes/report-io.mts
 import { spawnSync } from "node:child_process";
@@ -42,7 +42,7 @@ for (const [arm, http, boot] of [["fetch", 1500, 2400], ["profile", 1400, 2900]]
   writeFileSync(`${dir2}/${arm}-r1.jsonl`, one);
   writeFileSync(`${dir2}/${arm}-r1.io`, `1100 ${http} http GET:/a\n2000 ${boot} cross exec:api.get(/admin/serverinfo)\n`);
 }
-const whole = report(dir2), left = report(dir2, "/admin/serverinfo");
+const whole = report(dir2), left = report(dir2, "/admin/serverinfo"), later = report(dir2, "--cross-end=100");
 rmSync(dir2, { recursive: true });
 const out = r.stdout + r.stderr;
 const section = out.split("\n== ").find((s) => s.startsWith("fetch -> profile")) ?? "";
@@ -56,6 +56,8 @@ check("the sum is split by spec directory, largest saving first",
   /a +2 tests +1\.5 s -> +1\.1 s +\(-26\.7%\)\n +b +1 tests +0\.5 s -> +0\.6 s +\(20\.0%\)/.test(section));
 check("a regex leaves the matching intervals out of every run (0.8 -> 1.2 s whole, 0.4 -> 0.3 s without the boot call)",
   whole.stdout.includes("I/O wait   0.8 s -> 1.2 s  (50.0%)") && left.stdout.includes("leaving out intervals matching /\\/admin\\/serverinfo/") && left.stdout.includes("I/O wait   0.4 s -> 0.3 s  (-25.0%)"));
+check("--cross-end moves the end of every crossing, and of no HTTP call (0.4 + 0.5 -> 0.3 + 1.0 s)",
+  later.stdout.includes("crossings and socket openings end 100 ms later") && later.stdout.includes("I/O wait   0.9 s -> 1.3 s  (44.4%)"));
 check("leaving intervals out is refused when a run has no interval file", noIntervals.status === 2 && noIntervals.stderr.includes("is missing"));
 
 const { pass, fail } = counts();

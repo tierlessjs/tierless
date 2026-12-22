@@ -29,15 +29,19 @@ export interface H2Front {
   h1: http.Server;
   /** Whether `stream` on the connection from relay port `relayPort` is a WebSocket. */
   isWs(relayPort: number, stream: number): boolean;
-  /** Requests proxied (`h1` of them over HTTP/1.1), sockets bridged, sockets whose
-   *  handshake took permessage-deflate, and WebSocket upgrades refused on the HTTP/1.1
-   *  listener: a browser socket that did not ride its page's HTTP/2 connection. */
-  counts: { requests: number; h1: number; sockets: number; deflated: number; refused: number };
+  /** Requests proxied (`h1` of them over HTTP/1.1; `failed`: the upstream broke off, so
+   *  the client got a 502 or a reset), sockets the gateway accepted (`deflated`: with
+   *  permessage-deflate), sockets it did not (`rejected`), and WebSocket upgrades refused
+   *  on the HTTP/1.1 listener (`refused`): a browser socket that did not ride its page's
+   *  HTTP/2 connection. A healthy run has no failed, rejected or refused. `foreign`: sockets
+   *  turned away either way that a page of ANOTHER origin opened (a test that loads the
+   *  app at the server's own address); the gateway's origin gate stops them in any mode. */
+  counts: { requests: number; h1: number; failed: number; sockets: number; deflated: number; rejected: number; refused: number; foreign: number };
 }
 
 export function h2Front({ listen, listenH1, page, gateway }: { listen: number; listenH1: number; page: number; gateway?: number }): H2Front {
   const sockets = new Map<number, Set<number>>();         // relay port -> its socket streams
-  const counts = { requests: 0, h1: 0, sockets: 0, deflated: 0, refused: 0 };
+  const counts = { requests: 0, h1: 0, failed: 0, sockets: 0, deflated: 0, rejected: 0, refused: 0, foreign: 0 };
   const agent = new http.Agent({ keepAlive: true });
   const server = http2.createServer({ settings: { enableConnectProtocol: true } });
   server.on("session", (session) => {
@@ -57,44 +61,60 @@ export function h2Front({ listen, listenH1, page, gateway }: { listen: number; l
   };
   const backHeaders = (res: http.IncomingMessage): Headers => Object.fromEntries(Object.entries(res.headers).filter(([k]) => !HOP.has(k)));
 
+  // An upstream that breaks off must reach the client as a broken response, as it would
+  // through a TCP pipe: `fail` answers 502 before the headers and resets after them.
   const proxy = (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders): void => {
-    let done = false;
+    let over = false;                                       // the response ended, or the client left
+    const fail = (): void => {
+      if (over) return;
+      over = true; counts.failed++;
+      if (stream.headersSent) stream.destroy(new Error("upstream broke off")); else { stream.respond({ ":status": 502 }); stream.end(); }
+    };
     const req = upstream(String(headers[":method"]), String(headers[":path"]), headers[":authority"], headers, (res) => {
-      res.on("end", () => { done = true; });
-      try { stream.respond({ ":status": res.statusCode, ...backHeaders(res) } as http2.OutgoingHttpHeaders); } catch { res.destroy(); return; }
+      res.on("end", () => { over = true; });
+      res.on("close", fail);                                // closed before its end: a cut body
+      try { stream.respond({ ":status": res.statusCode, ...backHeaders(res) } as http2.OutgoingHttpHeaders); } catch { fail(); res.destroy(); return; }
       res.pipe(stream);
     });
-    req.on("error", () => {
-      if (stream.destroyed) return;
-      if (stream.headersSent) stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
-      else { stream.respond({ ":status": 502 }); stream.end(); }
-    });
-    stream.on("error", () => req.destroy());
-    stream.on("close", () => { if (!done) req.destroy(); });
+    req.on("error", fail);
+    stream.on("error", () => {});
+    stream.on("close", () => { if (!over) { over = true; req.destroy(); } });
     stream.pipe(req);
   };
 
   const h1 = http.createServer((req, res) => {
     counts.h1++;
-    let done = false;
+    let over = false;
+    const fail = (): void => {
+      if (over) return;
+      over = true; counts.failed++;
+      if (res.headersSent) res.destroy(); else { res.statusCode = 502; res.end(); }
+    };
     const out = upstream(req.method!, req.url!, req.headers.host, req.headers, (back) => {
-      back.on("end", () => { done = true; });
+      back.on("end", () => { over = true; });
+      back.on("close", fail);
       res.writeHead(back.statusCode!, backHeaders(back) as http.OutgoingHttpHeaders);
       back.pipe(res);
     });
-    out.on("error", () => { if (res.headersSent) res.destroy(); else { res.statusCode = 502; res.end(); } });
-    res.on("close", () => { if (!done) out.destroy(); });
+    out.on("error", fail);
+    res.on("close", () => { if (!over) { over = true; out.destroy(); } });
     req.pipe(out);
   });
-  // a WebSocket here is a browser socket that opened its own connection
-  h1.on("upgrade", (_req, socket) => { counts.refused++; socket.destroy(); });
+  // a WebSocket here is a browser socket that opened its own connection (the relay in
+  // front terminates TLS, so this origin is https)
+  h1.on("upgrade", (req, socket) => { counts[req.headers.origin === "https://" + req.headers.host ? "refused" : "foreign"]++; socket.destroy(); });
 
   const bridge = (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders): void => {
-    counts.sockets++;
     const port = stream.session!.socket.remotePort!;
     if (!sockets.has(port)) sockets.set(port, new Set());
     sockets.get(port)!.add(stream.id!);
-    if (!gateway) { stream.respond({ ":status": 404 }); stream.end(); return; }
+    let answered = false, bridged = false;
+    const reject = (status: number): void => {
+      if (answered || stream.destroyed) return;
+      answered = true; counts[headers.origin === `${headers[":scheme"]}://${headers[":authority"]}` ? "rejected" : "foreign"]++;
+      stream.respond({ ":status": status }); stream.end();
+    };
+    if (!gateway) { reject(404); return; }
     const sock = net.connect(gateway, "127.0.0.1");
     sock.setNoDelay(true);
     const fwd = Object.entries(headers).filter(([k]) => !k.startsWith(":") && !HOP.has(k) && k !== "sec-websocket-key" && k !== "sec-websocket-version");
@@ -109,9 +129,10 @@ export function h2Front({ listen, listenH1, page, gateway }: { listen: number; l
       sock.off("data", onHead);
       const text = head.subarray(0, end).toString("latin1");
       const status = Number(text.split(" ")[1]);
-      if (status !== 101) { stream.respond({ ":status": status || 502 }); stream.end(); sock.destroy(); return; }
+      if (status !== 101) { reject(status || 502); sock.destroy(); return; }
       const ext = /\r\nsec-websocket-extensions:[ \t]*([^\r\n]*)/i.exec(text)?.[1];
       const proto = /\r\nsec-websocket-protocol:[ \t]*([^\r\n]*)/i.exec(text)?.[1];
+      answered = bridged = true; counts.sockets++;
       if (ext && /permessage-deflate/.test(ext)) counts.deflated++;
       stream.respond({ ":status": 200, ...(ext ? { "sec-websocket-extensions": ext } : {}), ...(proto ? { "sec-websocket-protocol": proto } : {}) });
       const rest = head.subarray(end + 4);
@@ -120,7 +141,8 @@ export function h2Front({ listen, listenH1, page, gateway }: { listen: number; l
       stream.pipe(sock);
     };
     sock.on("data", onHead);
-    sock.on("error", () => stream.destroy());
+    sock.on("error", () => { if (bridged) stream.destroy(); });
+    sock.on("close", () => reject(502));                     // the gateway left before answering
     stream.on("error", () => sock.destroy());
     stream.on("close", () => sock.destroy());
   };

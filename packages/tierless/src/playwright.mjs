@@ -607,41 +607,66 @@ export function h2WsIoTap(isWs) {
     };
     let h2 = true; // until the client's first bytes say otherwise
     const side = (dir) => {
-        let buf = Buffer.alloc(0), preface = dir === "up" ? H2_PREFACE.length : 0;
+        let preface = dir === "up" ? H2_PREFACE.length : 0; // preface bytes still to match
+        let head = Buffer.alloc(0); // a frame header split across chunks
+        // the frame being read: `owed` body bytes to come, the last `pad` of them padding;
+        // `sock` takes its payload as it arrives, `ends` is the stream it ends (0: none)
+        let inFrame = false, owed = 0, padded = false, pad = 0, sock, ends = 0;
         return (chunk, at) => {
-            if (!h2)
-                return;
-            buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-            if (preface) {
-                if (buf.length < preface)
-                    return;
-                if (!buf.subarray(0, preface).equals(H2_PREFACE)) {
-                    h2 = false;
-                    return;
-                }
-                buf = buf.subarray(preface);
-                preface = 0;
-            }
-            while (buf.length >= 9) {
-                const len = buf.readUIntBE(0, 3), type = buf[3], flags = buf[4], id = buf.readUInt32BE(5) & 0x7fffffff;
-                if (buf.length < 9 + len)
-                    return;
-                const body = buf.subarray(9, 9 + len);
-                buf = buf.subarray(9 + len);
-                if (type === 0x1 && dir === "up" && !heads.has(id))
-                    heads.set(id, at);
-                if (type === 0x0 && !ended.has(id)) {
-                    let s = socks.get(id);
-                    if (!s && isWs(id)) {
-                        s = socketTap(record, false, heads.get(id) ?? at);
-                        socks.set(id, s);
+            for (let p = 0; h2 && p < chunk.length;) {
+                if (preface) {
+                    const n = Math.min(preface, chunk.length - p), from = H2_PREFACE.length - preface;
+                    if (!chunk.subarray(p, p + n).equals(H2_PREFACE.subarray(from, from + n))) {
+                        h2 = false;
+                        return;
                     }
-                    // PADDED: a pad-length byte leads, that many pad bytes trail
-                    if (s)
-                        s[dir](flags & 0x8 ? body.subarray(1, body.length - body[0]) : body, at);
+                    preface -= n;
+                    p += n;
+                    continue;
                 }
-                if (((type === 0x0 || type === 0x1) && flags & 0x1) || type === 0x3)
-                    end(id, at); // END_STREAM, RST_STREAM
+                if (!inFrame) {
+                    const n = Math.min(9 - head.length, chunk.length - p);
+                    head = head.length ? Buffer.concat([head, chunk.subarray(p, p + n)]) : chunk.subarray(p, p + n);
+                    p += n;
+                    if (head.length < 9)
+                        return;
+                    const type = head[3], flags = head[4], id = head.readUInt32BE(5) & 0x7fffffff;
+                    owed = head.readUIntBE(0, 3);
+                    head = Buffer.alloc(0);
+                    inFrame = true;
+                    if (type === 0x1 && dir === "up" && !heads.has(id))
+                        heads.set(id, at);
+                    sock = undefined;
+                    if (type === 0x0 && !ended.has(id)) {
+                        sock = socks.get(id);
+                        if (!sock && isWs(id)) {
+                            sock = socketTap(record, false, heads.get(id) ?? at);
+                            socks.set(id, sock);
+                        }
+                    }
+                    padded = type === 0x0 && !!(flags & 0x8) && owed > 0;
+                    pad = 0; // PADDED: a pad-length byte leads, that many pad bytes trail
+                    ends = ((type === 0x0 || type === 0x1) && flags & 0x1) || type === 0x3 ? id : 0; // END_STREAM, RST_STREAM
+                }
+                if (padded) {
+                    if (p === chunk.length)
+                        return;
+                    pad = chunk[p++];
+                    owed--;
+                    padded = false;
+                }
+                // a socket's payload goes to its timer with the chunk that carried it, not when the
+                // h2 frame is whole: a reply at the head of a 16 KB frame was delivered with its own bytes
+                const n = Math.min(owed, chunk.length - p), data = Math.min(n, owed - pad);
+                if (sock && data > 0)
+                    sock[dir](chunk.subarray(p, p + data), at);
+                p += n;
+                owed -= n;
+                if (!owed) {
+                    inFrame = false;
+                    if (ends)
+                        end(ends, at);
+                }
             }
         };
     };
@@ -657,14 +682,18 @@ function socketTap(record, upgrade, openedAt = -1) {
     const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
     let deflate = !upgrade, dead = false, opened = openedAt, first = true;
     const pending = new Map();
+    // onMessage: a whole message, when its last byte passed (`at`) and when its first did (`began`)
     const side = (onMessage) => {
         let buf = Buffer.alloc(0), http = upgrade, parts = [], compressed = false, window = Buffer.alloc(0);
+        let firstAt = 0, began = 0; // when the first unparsed byte passed; when the message being read began
         // chunks wait in `more` until buf can hold the `need` bytes parsing waits for: joining
         // every chunk into buf would copy a large frame once per TCP segment
         let more = [], moreN = 0, need = 0;
         return (chunk, at, onHead) => {
             if (dead)
                 return;
+            if (!buf.length && !moreN)
+                firstAt = at;
             more.push(chunk);
             moreN += chunk.length;
             if (buf.length + moreN < need)
@@ -677,8 +706,11 @@ function socketTap(record, upgrade, openedAt = -1) {
                 if (end < 0)
                     return;
                 onHead?.(buf.subarray(0, end).toString("latin1"));
+                if (dead)
+                    return;
                 http = false;
                 buf = buf.subarray(end + 4);
+                firstAt = at;
             }
             for (;;) {
                 if (buf.length < 2) {
@@ -715,11 +747,16 @@ function socketTap(record, upgrade, openedAt = -1) {
                     for (let k = 0; k < payload.length; k++)
                         payload[k] ^= mask[k & 3];
                 buf = buf.subarray(off + len);
+                // this frame ended inside this chunk (or it would have been parsed sooner), so
+                // whatever follows it arrived with this chunk
+                const frameAt = firstAt;
+                firstAt = at;
                 if (op >= 8)
                     continue; // ping/pong/close
                 if (op !== 0) {
                     parts = [];
                     compressed = deflate && !!rsv1;
+                    began = frameAt;
                 }
                 parts.push(payload);
                 if (!fin)
@@ -732,14 +769,16 @@ function socketTap(record, upgrade, openedAt = -1) {
                     msg = zlib.inflateRawSync(Buffer.concat([msg, TAIL]), { finishFlush: zlib.constants.Z_SYNC_FLUSH, ...(window.length ? { dictionary: window } : {}) });
                     window = Buffer.concat([window, msg]).subarray(-32768);
                 }
-                onMessage(msg, at);
+                onMessage(msg, at, began);
             }
         };
     };
-    const up = side((msg, at) => {
+    // a request is waited on from its first byte: one larger than the receiver's free
+    // window (65,535 bytes on an h2 stream) arrives over several round trips
+    const up = side((msg, _at, began) => {
         const h = frameHead(msg);
         if (h?.kind === "request")
-            pending.set(h.id, [at, crossingLabel(msg)]);
+            pending.set(h.id, [began, crossingLabel(msg)]);
     });
     const down = side((msg, at) => {
         const h = frameHead(msg);

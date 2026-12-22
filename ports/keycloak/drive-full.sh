@@ -33,10 +33,17 @@ for arm in "" --baseline; do
 done
 if [ ! -s "$PROFILE" ]; then
   echo "## profiling run ($(date -u +%H:%M))"
-  TIERLESS_PROFILE_RUN=1 timeout 7200 node ports/keycloak/suite.mts > ports/work/keycloak/profile-full.log 2>&1
+  # the profiling run is unshaped, whatever the measured runs are
+  env -u TIERLESS_H2 -u TIERLESS_BPS TIERLESS_PROFILE_RUN=1 timeout 7200 node ports/keycloak/suite.mts > ports/work/keycloak/profile-full.log 2>&1
   node ports/build-profile.mts ports/work/keycloak/trace.jsonl ports/work/keycloak/src/js/apps/admin-ui/dist-tierless/ "$PROFILE" | head -2
+  [ -s "$PROFILE" ] || { echo "!! no profile: ports/work/keycloak/profile-full.log"; exit 1; }
 fi
 mkdir -p "$OUT"
+# one transport per directory: its rows are compared with each other (a directory from
+# before this marker holds HTTP/1.1 runs)
+TRANSPORT="$([ -n "$H2" ] && echo http2 || echo http1)"
+if [ -n "$(ls "$OUT")" ] && [ "$(cat "$OUT/transport" 2>/dev/null || echo http1)" != "$TRANSPORT" ]; then echo "!! $OUT holds runs of the other transport"; exit 1; fi
+echo "$TRANSPORT" > "$OUT/transport"
 BOOT="$(cat /proc/sys/kernel/random/boot_id)"   # one per container
 ARMS=(baseline fetch profile)
 for r in $(seq 1 "$ROUNDS"); do
@@ -57,11 +64,16 @@ for r in $(seq 1 "$ROUNDS"); do
       [ "$BPS" != 0 ] && extra+=(TIERLESS_BPS="$BPS")
       [ "$arm" = baseline ] && { flag=--baseline; work=keycloak-baseline; }
       [ "$arm" = profile ] && extra+=(TIERLESS_PROFILE="$PROFILE")
+      rows="ports/work/$work/measure-rtt$RTT$([ "$BPS" != 0 ] && echo "-bps$BPS")$H2.jsonl"
+      rm -f "$rows" "ports/work/$work/io.txt"              # both ported arms share a work tree: never copy the run before
       echo "== round $r shard $k/$SHARDS: $arm ($(date -u +%H:%M))"
       env "${extra[@]}" TIERLESS_RTT_MS="$RTT" TIERLESS_SPEC="--shard=$k/$SHARDS" timeout 5400 node ports/keycloak/suite.mts $flag > "$part.log" 2>&1
+      # exit 4: not a clean run of this arm (suite.mts), so its rows are not kept
+      [ $? = 4 ] && { echo "$(grep '^!! ' "$part.log") ($part.log)"; exit 4; }
+      [ -s "$rows" ] || { echo "!! round $r shard $k $arm wrote no rows ($part.log)"; exit 1; }
       cp "ports/work/$work/io.txt" "$part.io"
       echo "$BOOT" > "$part.boot"
-      cp "ports/work/$work/measure-rtt$RTT$([ "$BPS" != 0 ] && echo "-bps$BPS")$H2.jsonl" "$part.jsonl"
+      cp "$rows" "$part.jsonl"
       grep -oE "[0-9]+ (passed|failed|flaky|did not run|skipped)" "$part.log" | tail -4 | tr '\n' ' '; echo
     done
   done

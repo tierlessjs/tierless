@@ -111,7 +111,7 @@ export declare function seedWsUrl(context: {
     addInitScript(script: string): Promise<unknown>;
 }): Promise<void>;
 /** A relay's per-connection observer: `up` (browser -> server) with the time a chunk
- *  arrived, `down` (server -> browser) with the time the relay DELIVERS it, `close` when
+ *  arrived, `down` (server -> browser) with the time the relay wrote it, `close` when
  *  the browser's connection closes. */
 export interface IoTap {
     up(chunk: Buffer, at: number): void;

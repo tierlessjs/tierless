@@ -1,10 +1,16 @@
 // Per-test I/O wait across arms (the measure reporter's ioWaitMs: the union of the page's
 // in-flight fetches and session crossings inside each test's window — installIoWait).
 //
-//   node ports/report-io.mts <dir> [<regex>]     rows: <dir>/<arm>-r<n>.jsonl (drive-chains.sh)
+//   node ports/report-io.mts <dir> [<regex>] [--cross-end=<ms>]     rows: <dir>/<arm>-r<n>.jsonl (drive-chains.sh)
 //
 // With a regex, intervals whose label matches are left out (every run then needs its .io
 // file): `/admin/serverinfo|^open socket` reports a console's waits without its boot.
+//
+// --cross-end=<ms> is a sensitivity reading. The two kinds of interval end in different
+// places: an HTTP call when the browser reports the response complete, a crossing or a
+// socket opening when the relay hands the reply to the browser, which is earlier
+// (test/e2e/io-wait-h2-live.mts measures the gap). This ends every crossing and opening
+// that much later, as if the browser had stamped it.
 //
 // Per test and arm, the median over rounds; a test counts only if it passed in EVERY run
 // of both arms compared. Each round alone (round n of both arms, same tests) shows how far
@@ -19,18 +25,20 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { unionMs } from "tierless/playwright";
 
 interface Row { id: string; status: string; retry: number; durationMs: number; ioWaitMs?: number; startMs?: number }
-const dir = process.argv[2];
-if (!dir) { console.error("usage: node ports/report-io.mts <dir> [<regex>]"); process.exit(2); }
-const without = process.argv[3] ? new RegExp(process.argv[3]) : undefined;
+const flag = process.argv.slice(2).find((a) => a.startsWith("--cross-end="));
+const [dir, regex] = process.argv.slice(2).filter((a) => a !== flag);
+if (!dir) { console.error("usage: node ports/report-io.mts <dir> [<regex>] [--cross-end=<ms>]"); process.exit(2); }
+const without = regex ? new RegExp(regex) : undefined;
+const crossEnd = flag ? Number(flag.split("=")[1]) : 0;
 
 const runs: Record<string, Row[][]> = {};
 for (const f of readdirSync(dir).filter((f) => /-r\d+\.jsonl$/.test(f)).sort()) {
   const rows = readFileSync(`${dir}/${f}`, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Row).filter((r) => r.retry === 0);
   const ioFile = `${dir}/${f.replace(/\.jsonl$/, ".io")}`;
-  if (without && !existsSync(ioFile)) { console.error(`${ioFile} is missing: leaving intervals out needs every run's intervals`); process.exit(2); }
+  if ((without || crossEnd) && !existsSync(ioFile)) { console.error(`${ioFile} is missing: leaving intervals out or moving their ends needs every run's intervals`); process.exit(2); }
   if (existsSync(ioFile)) {
     const label = (l: string): string => l.slice(l.indexOf(" ", l.indexOf(" ") + 1) + 1);
-    const iv = readFileSync(ioFile, "utf8").trim().split("\n").filter((l) => !without?.test(label(l))).map((l) => l.split(" ", 2).map(Number) as [number, number]).filter(([s, e]) => s > 0 && e > s);
+    const iv = readFileSync(ioFile, "utf8").trim().split("\n").filter((l) => !without?.test(label(l))).map((l) => { const [s, e, kind] = l.split(" ", 3); return [Number(s), Number(e) + (kind === "http" ? 0 : crossEnd)] as [number, number]; }).filter(([s, e]) => s > 0 && e > s);
     for (const r of rows) if (typeof r.startMs === "number") r.ioWaitMs = unionMs(iv, r.startMs, r.startMs + r.durationMs);
   }
   (runs[f.replace(/-r\d+\.jsonl$/, "")] ||= []).push(rows);
@@ -73,6 +81,7 @@ const compare = (a: string, b: string): void => {
 
 for (const f of Object.keys(runs)) console.log(`${f}: ${runs[f].length} run(s)`);
 if (without) console.log(`leaving out intervals matching ${without}`);
+if (crossEnd) console.log(`crossings and socket openings end ${crossEnd} ms later`);
 compare("fetch", "profile");     // migration alone: same build, one variable
 compare("baseline", "profile");  // against stock
 compare("baseline", "fetch");    // the compiled build's own cost when nothing migrates

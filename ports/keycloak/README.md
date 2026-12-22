@@ -47,6 +47,17 @@ wait for the page's main thread (a 100 ms crossing during 300 ms of page CPU rea
 there, 107 ms in the relay). Wall clock also carries render, fixtures and Playwright's
 100/250/500/1000 ms retry polling, so it's shown for reference only.
 
+**The two kinds of interval are stamped in different places.** A crossing runs from its
+request's first byte reaching the relay to its reply's last byte being written to the
+browser. The browser's own interval for the same exchange is 1.2–1.6 ms longer
+(`test/e2e/io-stamp-live.mts`, both transports). Stock has only HTTP intervals, so
+`report-io.mts --cross-end=<ms>` ends every crossing that much later for a like-for-like
+reading against stock. Results recorded before 2026-12-22 ended a crossing at its modeled
+delivery time, 2.2–2.3 ms short of the browser's stamp, and every table in this README
+except the whole suite's shows them as recorded. With `--cross-end=2.3` their "against
+stock" figures move 0.6–1.5 points toward stock (client scopes at 80 ms: −17.6% reads
+−16.6%; flows: −0.1% reads +0.8%) and "migration alone" moves by at most 0.3 points.
+
 All runs: 80 ms injected RTT, three rounds per arm, arms interleaved within each round
 (`drive-chains.sh`; rows and labelled intervals in `results/chains/` and
 `results/flows/`), per-test medians summed over tests passing in every run of both arms.
@@ -274,13 +285,20 @@ every run of both arms compared (`node ports/report-io.mts results/full-20mbit-v
 | | migration alone (fetch → profile) | against stock (baseline → profile) | nothing migrating (baseline → fetch) |
 |---|---|---|---|
 | tests compared | 353 | 356 | 349 |
-| I/O wait | **−3.6%** (694.7 → 669.9 s) | **−2.4%** (693.5 → 676.7 s) | +0.8% (676.9 → 682.7 s) |
+| I/O wait, crossings ended at the browser's stamp (`--cross-end=2.3`) | **−3.6%** (700.2 → 674.9 s) | **−1.7%** (693.5 → 681.7 s) | +1.6% (676.9 → 688.0 s) |
+| I/O wait as recorded | −3.6% (694.7 → 669.9 s) | −2.4% (693.5 → 676.7 s) | +0.8% (676.9 → 682.7 s) |
 | each round alone | −3.8%, −3.2%, −3.5% | −2.2%, −1.9%, −2.8% | +1.3%, +1.0%, +0.4% |
 | tests waiting less / median per test | 220 / −12 ms | 132 / +27 ms | 112 / +37 ms |
 | `client-scope` tests | −16.9% (96.5 → 80.2 s, 44 tests) | −19.8% (97.2 → 78.0 s, 43) | −3.8% (97.2 → 93.5 s, 43) |
 | every other directory together | −1.4% (598.2 → 589.7 s) | +0.4% (596.3 → 598.7 s) | +1.6% (579.8 → 589.2 s) |
 | without the console's boot call and socket open | −4.1% | −5.7% | −2.1% |
 | wall clock | −0.6% | −1.3% | −0.9% |
+
+The first row is the like-for-like one ("The two kinds of interval are stamped in
+different places", above); the rows under "as recorded" were not adjusted. Adjusted, the
+directories other than `client-scope` wait 1.2% more than stock migrating and 2.4% more
+with nothing migrating, and without the boot call and socket open the port waits 5.0% and
+1.3% less than stock.
 
 **Migration saves where calls chain.** Of the 24.8 s migration alone saves, 16.3 s is in
 `client-scope` (all 44 tests wait less), 5.3 s in `clients` (−3.9%, 66 tests) and 2.1 s in

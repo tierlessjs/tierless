@@ -10,7 +10,7 @@
 // the stack either way); measured arms run chromium only, as every other port does.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { appendFileSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
@@ -168,6 +168,27 @@ const code = await new Promise<number>((resolve) => {
   suite.on("exit", (c) => resolve(c ?? 1));
 });
 app.close();
-if (front) console.log(`h2 front: ${front.counts.requests} requests (${front.counts.h1} over HTTP/1.1), ${front.counts.sockets} sockets (${front.counts.deflated} deflated, ${front.counts.refused} refused off HTTP/2)`);
 console.log(`\nmeasured arm (${VARIANT}): ${path.relative(process.cwd(), OUT)}`);
 process.exitCode = code;
+// A page whose socket did not open falls back to its own fetch and still passes its tests,
+// and a profile that did not load leaves nothing migrating: the rows would then measure
+// another arm under this one's name. Exit 4 says the rows are not a measurement
+// (drive-full.sh stops on it).
+const notClean = (what: string): void => { console.error(`!! not a clean ${PROFILE ? "profile" : VARIANT === "keycloak" ? "fetch" : "baseline"} run: ${what}`); process.exitCode = 4; };
+if (RTT && !PROFILE_RUN) {
+  // the arm, read from the run's own intervals (the relays time every socket)
+  const io = existsSync(process.env.TIERLESS_IO_FILE!) ? readFileSync(process.env.TIERLESS_IO_FILE!, "utf8") : "";
+  const n = (re: RegExp): number => io.match(re)?.length ?? 0;
+  // every console load asks /admin/serverinfo first: over the socket in the ported build
+  const opens = n(/ open socket$/gm), crosses = n(/ cross /g), resumes = n(/ cross resume/g), httpBoots = n(/ http GET:\/admin\/serverinfo$/gm);
+  console.log(`intervals: ${n(/ http /g)} http, ${opens} socket openings, ${crosses} crossings (${resumes} resumes)`);
+  if (VARIANT !== "keycloak") { if (opens || crosses) notClean("the stock build opened a session socket"); }
+  else if (!opens || !crosses) notClean("the ported build made no crossing");
+  else if (httpBoots) notClean(`${httpBoots} console load(s) fell back to the browser's fetch`);
+  else if (PROFILE ? !resumes : resumes) notClean(PROFILE ? "nothing migrated on the locked profile" : "something migrated without a profile");
+}
+if (front) {
+  const c = front.counts;
+  console.log(`h2 front: ${c.requests} requests (${c.h1} over HTTP/1.1, ${c.failed} failed), ${c.sockets} sockets (${c.deflated} deflated, ${c.rejected} rejected, ${c.refused} refused off HTTP/2, ${c.foreign} from another origin's page)`);
+  if (c.failed || c.rejected || c.refused || c.deflated !== c.sockets) notClean("the h2 front saw a broken upstream, a socket rejected or off HTTP/2, or one without deflate");
+}

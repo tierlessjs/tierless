@@ -98,9 +98,12 @@ Playwright's 100/250/500/1000 ms retry polling quantizes durations far coarser t
 round trip. The direct measure is per-test **I/O wait** (`ioWaitMs`): the union of the
 page's in-flight fetches and session crossings, each ended at network completion: HTTP by
 the browser's network timing (`installIoWait`, `tierless/playwright`), crossings by the
-latency relay (`wsIoTap`; browser-side frame events wait for the page's main thread). Read
-by `ports/report-io.mts`. Keycloak is the first port
-measured this way; the earlier ports were not re-measured.
+latency relay (`wsIoTap`, or `h2WsIoTap` for a socket on an HTTP/2 stream; browser-side
+frame events wait for the page's main thread). The browser times an exchange 1.2–1.6 ms
+longer than the relay does (`test/e2e/io-stamp-live.mts`), so against stock, which has
+only HTTP intervals, `ports/report-io.mts --cross-end=<ms>` ends every crossing that much
+later. Keycloak is the first port measured this way; the earlier ports were not
+re-measured.
 
 **Test accommodations.** Some upstream tests assert the transport, not the UI —
 `waitForResponse(...)` for a request the port eliminates can never fire. The MECHANICAL
@@ -387,12 +390,13 @@ over the two specs that exercise them, the same build is 5% faster with chains m
 than without (3 rounds, 17 of 21 tests faster). Over the whole suite (434 tests, 3 rounds
 at 80 ms RTT + 20 Mbit/s on the TCP link model, 262–264 migrated crossings per run) the
 same build waits 3.6% less I/O time with chains migrating than without (353 tests
-compared) and 2.4% less than stock (356). The saving is in the client-scope specs (16.9%
-and 19.8% less); the other directories together wait 1.4% less than the same build without
-migration and 0.4% more than stock. The port opens a new websocket on every console load,
+compared) and 1.7% less than stock (356; 2.4% as recorded, before crossings were ended at
+the browser's stamp). The saving is in the client-scope specs (17.1% and 19.2% less); the
+other directories together wait 1.4% less than the same build without migration and 1.2%
+more than stock. The port opens a new websocket on every console load,
 and its first reply (`/admin/serverinfo`, about 48 KB) starts in slow start: a median
 277 ms against stock's 241 ms, once per test. On the link model before TCP the two
-whole-suite figures read 4.9% and 10.0%. Details in the port README.
+whole-suite figures read 4.9% and 10.0% as recorded. Details in the port README.
 
 How a ported bundle is served by `kc.sh` rather than Vite, settled by reading the tree:
 
