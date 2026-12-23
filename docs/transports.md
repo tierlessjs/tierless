@@ -75,20 +75,20 @@ guarantee is a measurement, not a setting.
   path uses the `ws` library; the H2 path uses a **self-contained RFC 6455 codec**
   (`transport-h2.mts`) — `ws` locks its `lib/*` subpaths, so owning the codec keeps the
   dependency surface clean. It handles 7/16/64-bit lengths, client masking, continuation-frame
-  fragmentation, ping→pong, and close. (permessage-deflate is declined on the H2 path for now —
-  it wins the handshake, not yet the deflate byte win; wiring zlib/rsv1 into the codec to match
-  the plain-ws byte savings is the one open follow-on.)
+  fragmentation, ping→pong, and close. `attachTierlessH2` declines permessage-deflate for
+  now; wiring zlib/rsv1 into the codec is an open follow-on. A proxy that terminates HTTP/2
+  and forwards the socket as an HTTP/1.1 upgrade (`ports/h2-front.mts`) leaves the frames
+  alone, so there deflate is negotiated with `attachTierless` and works as on plain ws.
 - WebTransport carries the tierless frame **directly over the QUIC byte stream** — the frame is
   already self-delimiting, so no ws framing is involved at all (`wtPort`, `transport.mts`).
 
 ## Open follow-ons
 
-- **permessage-deflate over ws-over-H2** — add zlib (rsv1) to the H2 codec so that path keeps
-  the ~49% byte win the plain-ws path gets from the shared deflate window.
+- **permessage-deflate in `attachTierlessH2`** — add zlib (rsv1) to the H2 codec so that path
+  keeps the ~49% byte win the plain-ws path gets from the shared deflate window.
 - **Browser WebTransport `connect()` wiring** — `wtPort` is proven; folding a `new WebTransport`
   path into `browser.mts` `connect()` (a deferred-Port variant) is thin glue, gated on an H3
   test environment.
-- **Corpus over the majority transport** — the n8n harness runs plain ws on localhost; running
-  it over TLS + H2 (so the measured numbers reflect the ws-over-H2 common case, where the
-  handshake residual largely disappears) is a measurement-environment change, not a capability
-  gap — the capability is proven here.
+- **Corpus over the majority transport** — the Keycloak suite can run over TLS + H2
+  (`TIERLESS_H2=1`, `ports/keycloak/README.md`); the other ports have only been measured on
+  plain ws.

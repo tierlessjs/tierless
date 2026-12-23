@@ -347,7 +347,29 @@ bash ports/keycloak/setup.sh              # ported arm
 bash ports/keycloak/setup.sh --baseline   # stock arm
 bash ports/keycloak/drive-pair.sh                 # floor arms (wall clock)
 MODE=truth bash ports/keycloak/drive-pair.sh      # truth+budget arms (bytes)
+bash ports/keycloak/drive-full.sh                 # whole suite, three arms (I/O wait)
+TIERLESS_H2=1 bash ports/keycloak/drive-full.sh   # the same over HTTP/2
 ```
+
+**Over HTTP/2** (`TIERLESS_H2=1`, any shaped run) the page and its session socket share one
+TLS connection, as behind an HTTP/2 reverse proxy. The latency relay terminates TLS on
+:18443; `ports/h2-front.mts` proxies requests to Keycloak over HTTP/1.1 and bridges the
+socket, an Extended CONNECT stream (RFC 8441), to the gateway. What the setup does not
+show or adds:
+
+- TLS handshakes and record overhead are not in the link model.
+- The proxy costs a request 0.4–0.55 ms more than a crossing (two measurements on an idle
+  machine), which favors the ported arms against stock by 0.13–0.2 points of I/O wait on
+  the HTTP/1.1 campaign's calls.
+- An upload above 64 KB pays one round trip per flow-control window. The suite's largest
+  request is 13 KB.
+- Chromium gives fetches a higher HTTP/2 priority than sockets. The relay sends bytes in
+  arrival order, so a proxy that schedules by priority on a full link could hold a
+  crossing's reply behind fetch bodies where this setup does not.
+
+`suite.mts` refuses a shaped run (exit 4) whose intervals do not fit its arm, for example a
+ported build that fell back to the browser's fetch, or in which a socket did not ride the
+page's HTTP/2 connection.
 
 The distribution zip (168 MB) is shared by both arms; what differs is the one
 `org.keycloak.keycloak-admin-ui-26.7.0.jar` we rewrite with this arm's console build. The
@@ -376,6 +398,13 @@ opens a session, and an unshaped ported arm has page and backend both on `:8080`
 ported+relay splits them — which is every arm that produces a byte number.
 
 ## Known failures
+
+**Two tests race the console's own render**, on every arm and both transports.
+`clients/scope.spec.ts:155` and `clients/initial-access.spec.ts:54` click, then read a
+table once without retry. React removes the old table about 15 ms after the click, so the
+read sees old rows, no rows or the right rows depending on the machine's speed. On one
+container `scope:155` failed 9 of 11 runs over HTTP/1.1, stock included, where it passed 8
+of 9 on others. Neither says anything about the transport.
 
 Three specs fail on BOTH arms and are environmental or upstream, not the port —
 `identity-providers/default-trust.spec.ts:33`, `identity-providers/oidc.spec.ts:36` (it
