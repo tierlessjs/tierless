@@ -53,6 +53,14 @@ Server-side stream counts confirm the transport per arm (h1=6 vs h2=6), so it is
 that moved, not noise. The residual 84 ms is the Extended CONNECT round trip on the shared
 connection; WebTransport (pooled QUIC stream, ~0-RTT creation) is what removes that last RTT.
 
+**On a real app** the first reply gains more than the opening. Keycloak's 434 tests at 80 ms
+RTT + 20 Mbit/s (`ports/keycloak/README.md`): the socket opens in a median 85 ms instead of
+165, but a larger download runs beside the opening and outlasts it, so the page waits no
+less. The first reply, 48 KB, takes 138 ms instead of 277–280: a new connection sends it in
+three slow-start flights, the page's connection, already opened up by earlier downloads, in
+one. That puts the ported console 8.1% below stock's I/O wait instead of 1.7%. The shared
+connection has a cost too: a small reply written behind a large one waits for it.
+
 Because it **falls back silently**, "support" means *verify it actually rode H2*: check the
 client's `performance.getEntriesByType('resource')` `nextHopProtocol === 'h2'` (or DevTools'
 Protocol column), and/or log the stream type server-side — and gate it in telemetry so a
@@ -89,6 +97,5 @@ guarantee is a measurement, not a setting.
 - **Browser WebTransport `connect()` wiring** — `wtPort` is proven; folding a `new WebTransport`
   path into `browser.mts` `connect()` (a deferred-Port variant) is thin glue, gated on an H3
   test environment.
-- **Corpus over the majority transport** — the Keycloak suite can run over TLS + H2
-  (`TIERLESS_H2=1`, `ports/keycloak/README.md`); the other ports have only been measured on
-  plain ws.
+- **Corpus over the majority transport** — only Keycloak has been measured over TLS + H2;
+  the other ports have only been measured on plain ws.

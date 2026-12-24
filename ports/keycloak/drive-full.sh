@@ -15,7 +15,7 @@
 # the same command continues; a restart costs one shard-run, or one shard's triple if it
 # fell between its arms. Rows land in ports/keycloak/results/full-<label>/
 # (OUT=<dir> to put a measurement beside an earlier one: results/full-20mbit-v3 is the
-# one on the TCP link model).
+# HTTP/1.1 one on the TCP link model).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 RTT="${RTT_MS:-80}"; BPS="${TIERLESS_BPS:-20000000}"; ROUNDS="${ROUNDS:-3}"; SHARDS="${SHARDS:-4}"

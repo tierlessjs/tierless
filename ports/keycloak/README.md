@@ -75,8 +75,8 @@ shared by every connection of both relays; `results/chains-20mbit/`,
 `results/flows-20mbit/`). Every 20 Mbit/s result in this README except "The whole suite"
 was measured before 2026-11-15 on the link model without TCP (no handshake, slow start or
 idle restart; `docs/corpus.md`, "Bandwidth") and has not been re-run on the current model.
-On the current model the port's console boot costs more than stock's, which these figures
-do not show (see "The whole suite"):
+On the current model the port's console boot costs more than stock's over HTTP/1.1 and less
+over HTTP/2, which these figures do not show (see "The whole suite"):
 
 | | migration alone (same build) | against stock | ported, nothing migrating, against stock |
 |---|---|---|---|
@@ -254,7 +254,8 @@ not change. It takes about 90 or about 255 ms, and the slow case was the link mo
 console requests its 413 KB message bundle within about 2 ms of this call, and on the link
 without TCP a reply that reached the line just behind the bundle waited for all of it
 (165 ms). The port's reply comes one gateway hop later and lost that race more often. On
-the TCP model the call takes a median 94–95 ms on every arm (whole suite, below).
+the TCP model it does not lose it over HTTP/1.1 (a median 94–95 ms on every arm), but over
+HTTP/2 it does (whole suite, below).
 
 An earlier comparison of these 44 tests against the whole-suite rows showed the same 16.2 s
 saving before and after, and was not like for like: the old framework saves 16.2 s inside
@@ -273,72 +274,75 @@ crossing.
 
 ## The whole suite
 
-All 434 tests, three rounds of three arms at 80 ms RTT + 20 Mbit/s on the TCP link model
-(`docs/corpus.md`, "Bandwidth"), measured 2026-12-18 and 19 on the framework at d764e1a
-(`ports/keycloak/drive-full.sh`, rows in `results/full-20mbit-v3/`). The suite runs in 4
-shards; a shard's three arms run back to back on one machine, in rotating order
-(`containers.txt`: four machines over the campaign). The profile is learned from one
-full-suite profiling run and locked: 80 chain-starting sites, 262–264 migrated crossings
-per run. Per test the median I/O wait over rounds; a test counts only if it passed in
-every run of both arms compared (`node ports/report-io.mts results/full-20mbit-v3`):
+All 434 tests at 80 ms RTT + 20 Mbit/s on the TCP link model (`docs/corpus.md`,
+"Bandwidth"), three rounds of the three arms over each transport
+(`ports/keycloak/drive-full.sh`). Over HTTP/1.1 the session socket has its own connection;
+over HTTP/2 it is a stream on the page's. The suite runs in 4 shards; a shard's three arms
+run back to back on one machine, in rotating order (`containers.txt`). The profile is
+learned from one full-suite profiling run and locked: 262–264 migrated crossings per run.
+Per test the median I/O wait over rounds, crossings ended at the browser's stamp (above); a
+test counts only if it passed in every run of both arms compared.
 
 | | migration alone (fetch → profile) | against stock (baseline → profile) | nothing migrating (baseline → fetch) |
 |---|---|---|---|
-| tests compared | 353 | 356 | 349 |
-| I/O wait, crossings ended at the browser's stamp (`--cross-end=2.3`) | **−3.6%** (700.2 → 674.9 s) | **−1.7%** (693.5 → 681.7 s) | +1.6% (676.9 → 688.0 s) |
-| I/O wait as recorded | −3.6% (694.7 → 669.9 s) | −2.4% (693.5 → 676.7 s) | +0.8% (676.9 → 682.7 s) |
-| each round alone | −3.8%, −3.2%, −3.5% | −2.2%, −1.9%, −2.8% | +1.3%, +1.0%, +0.4% |
-| tests waiting less / median per test | 220 / −12 ms | 132 / +27 ms | 112 / +37 ms |
-| `client-scope` tests | −16.9% (96.5 → 80.2 s, 44 tests) | −19.8% (97.2 → 78.0 s, 43) | −3.8% (97.2 → 93.5 s, 43) |
-| every other directory together | −1.4% (598.2 → 589.7 s) | +0.4% (596.3 → 598.7 s) | +1.6% (579.8 → 589.2 s) |
-| without the console's boot call and socket open | −4.1% | −5.7% | −2.1% |
+| **HTTP/2** | **−4.2%** (632.0 → 605.5 s, 357 tests) | **−8.1%** (668.5 → 614.7 s, 362) | **−4.1%** (658.7 → 632.0 s, 357) |
+| each round alone | −4.1%, −4.5%, −3.1% | −8.0%, −8.3%, −8.0% | −4.0%, −4.0%, −5.1% |
+| `client-scope` / all other directories | −21.1% / −1.3% | −22.4% / −5.7% | −1.6% / −4.4% |
+| wall clock | −0.8% | −1.2% | −0.4% |
+| **HTTP/1.1** | **−3.6%** (700.2 → 674.9 s, 353) | **−1.7%** (693.5 → 681.7 s, 356) | **+1.6%** (676.9 → 688.0 s, 349) |
+| each round alone | −3.8%, −3.2%, −3.5% | −1.5%, −1.2%, −2.1% | +2.1%, +1.8%, +1.2% |
+| `client-scope` / all other directories | −17.1% / −1.4% | −19.2% / +1.2% | −2.7% / +2.4% |
 | wall clock | −0.6% | −1.3% | −0.9% |
 
-The first row is the like-for-like one ("The two kinds of interval are stamped in
-different places", above); the rows under "as recorded" were not adjusted. Adjusted, the
-directories other than `client-scope` wait 1.2% more than stock migrating and 2.4% more
-with nothing migrating, and without the boot call and socket open the port waits 5.0% and
-1.3% less than stock.
+HTTP/2: `node ports/report-io.mts ports/keycloak/results/full-20mbit-h2 --cross-end=1.4`,
+measured 2026-12-22 to 24. HTTP/1.1: `results/full-20mbit-v3`, `--cross-end=2.3`, 2026-12-18
+and 19. One more HTTP/1.1 round on the HTTP/2 runs' code (`results/full-20mbit-h1-control`,
+`--cross-end=1.4`, 2026-12-24) reads −2.8%, −0.6% and +2.3%, so the transport makes the
+difference, not the code or the day.
 
-**Migration saves where calls chain.** Of the 24.8 s migration alone saves, 16.3 s is in
-`client-scope` (all 44 tests wait less), 5.3 s in `clients` (−3.9%, 66 tests) and 2.1 s in
-`autentication` (−3.8%, 31 tests). The other 12 directories are each within 0.6 s of level.
-A resume takes a median 104 ms, and 770 of the 788 over three rounds take under 150 ms.
+**One call makes that difference.** Every console load asks for `/admin/serverinfo`, and on
+the port it is the first crossing on the socket, about 48 KB after deflate. A socket with its
+own connection sends it in three slow-start flights: a median 277–280 ms. On the page's
+HTTP/2 connection, whose window earlier downloads have opened, it goes out in one: 138 ms.
+(Linux TCP does the same: 279 and 135 ms.) Stock's 323 KB takes 241–242 ms on both. The call
+moves the comparison with stock by 7.5–7.9 points, more than the whole difference between
+the transports. The socket also opens in 85 ms instead of 165, but that saves nothing here:
+the 413 KB message bundle downloads beside it and takes longer.
 
-**Against stock, only the client scopes come out ahead** (the other directories together
-wait 0.4% more), because on this link the port's console boot costs more than stock's.
-Every console load opens a new websocket (median 163 ms with the TCP handshake), and
-`/admin/serverinfo` is the first crossing on it (all 1,181 fetch-arm and 1,192
-migrating-arm calls). Its reply is about 48 KB after deflate,
-three slow-start flights on a new connection: a median 277 ms. Stock's 323 KB uncompressed
-reply takes 241 ms, where a new connection needs about 530 ms for that size, so it does not
-start cold. The suite loads the console about once per test (384–404 `serverinfo` calls per
-run), so with nothing migrating the port waits a median 37 ms more per test than stock.
-With the `serverinfo` and socket-open intervals left out
-(`node ports/report-io.mts results/full-20mbit-v3 '/admin/serverinfo|^open socket'`) the
-port waits 2.1% less than stock with nothing migrating and 5.7% less migrating.
+**Against a stock that compresses, most of the gain would go.** Keycloak sends serverinfo
+uncompressed even to a browser that offers gzip; a reverse proxy could compress it to the
+same 48 KB. With stock's call cut to the 132 ms such a reply takes on this link, the port
+would wait about 2% less than stock over HTTP/2 (2.1–2.8%), on balance all of it in
+`client-scope`, and about 2% more with nothing migrating. Over HTTP/1.1 it would wait 4–5%
+more, and about 8% more with nothing migrating. These are estimates: no run has had such a
+proxy, and on cases with a known answer the method is off by up to 1.9%. Migration alone does
+not depend on it, since both its arms get the same reply.
 
-**On the link model before TCP** the three columns read −4.9%, −10.0% and −5.3%
-(`results/full-20mbit-v2/`, 2026-11-05 to 07, an earlier framework with 291–292 migrated
-crossings per run). That link had no handshake and no slow start: the socket opened in
-83 ms and `serverinfo` took 135–138 ms on the port against 239 ms on stock. With those two
-left out it reads −5.2%, −6.0% and −0.9%.
+**Migration saves where calls chain.** Over HTTP/2, 19.2 of the 26.5 s it saves are in
+`client-scope`, 4.7 s in `clients` (−4.0%, 64 tests) and 1.7 s in `autentication` (−3.4%, 30
+tests); the other 12 directories are each within 0.7 s of level. A resume takes a median
+106 ms. The first on each gateway process takes 220–491 ms (median 290), most likely because
+the gateway loads every compiled module then, so `realm-settings/localization.spec.ts:38`,
+which always holds one, waits a median 134 ms more when migrating.
+
+**What the port costs over HTTP/2.** A small reply written behind a large one waits for it.
+When the console boots straight into a test's realm, the read of that realm is stuck behind
+the message bundle in 71% of boots with nothing migrating and 60% migrating, against 23% on
+stock, probably because the port's reply comes one gateway hop later. That adds 3.5 and 2.8 s
+per run, about 0.5%. And I/O wait does not count scripts: the port's entry script is 945 KB
+against 845 KB, and on a cold cache its first API call leaves a median 63 ms later than
+stock's.
 
 **Reading single tests.** A test's window is Playwright's start time plus its duration.
 For the first test of a describe whose `beforeAll` drives a page, the start time includes
-the hook and the duration does not, so the window covers the hook and misses the
-test body. `events/list.spec.ts:97` reads 466 ms more when migrating for that reason: its
-window is about 10 s, and the next test starts about 21 s after it.
-`realm-settings/localization.spec.ts:38` waits 163 ms more when migrating: its save is one
-resume of 268–489 ms where the fetch arm's PUT takes 145–162 ms. Why that resume is slow
-was not investigated.
+the hook and the duration does not, so the window covers the hook and misses part of the
+test. `events/list.spec.ts:64` reads 275 ms more when migrating over HTTP/2 for that reason;
+read to the next test's start, the arms are level.
 
-Per run 362–384 tests pass; 32–51 are skipped, most because Playwright skips the rest of a
-serial `describe` after a failure. 29 tests fail in at least one of the 9 runs, 12 of them
-in every run. `realm-settings/events.spec.ts:33` fails in 5 of the 6 ported runs and none
-of the 3 stock runs here; over the two earlier campaigns it failed in 4 of 6 stock runs
-and 8 of 12 ported runs. The `User profile tabs` and `Edit Kerberos provider` serial blocks
-fail in all 9 runs, at different tests. The rest mix arms.
+Per run 368–382 tests pass over HTTP/2 and 362–384 over HTTP/1.1; 32–51 are skipped, most
+because Playwright skips the rest of a serial `describe` after a failure. The arms fail
+equally often (19.3, 19.7 and 19.3 tests per run for stock, fetch and profile over the 21
+runs), and 15 tests fail in every run they start in.
 
 ## Running it
 
@@ -363,9 +367,9 @@ show or adds:
   the HTTP/1.1 campaign's calls.
 - An upload above 64 KB pays one round trip per flow-control window. The suite's largest
   request is 13 KB.
-- Chromium gives fetches a higher HTTP/2 priority than sockets. The relay sends bytes in
-  arrival order, so a proxy that schedules by priority on a full link could hold a
-  crossing's reply behind fetch bodies where this setup does not.
+- The relay sends bytes in arrival order, so a small reply waits for a larger one written
+  before it, whichever is the socket's. A proxy that schedules by priority may differ:
+  Chromium gives fetches a higher HTTP/2 priority than sockets.
 
 `suite.mts` refuses a shaped run (exit 4) whose intervals do not fit its arm, for example a
 ported build that fell back to the browser's fetch, or in which a socket did not ride the

@@ -385,18 +385,17 @@ gzip-baseline arm would separate the two; it has not been run.
 
 Keycloak is also the first corpus app where chain MIGRATION is measured on unmodified
 code: its client-scope loaders (three awaited admin-client calls in one component
-function) compile with `closures` and run on a session twin as one crossing. At 80 ms RTT
-over the two specs that exercise them, the same build is 5% faster with chains migrating
-than without (3 rounds, 17 of 21 tests faster). Over the whole suite (434 tests, 3 rounds
-at 80 ms RTT + 20 Mbit/s on the TCP link model, 262–264 migrated crossings per run) the
-same build waits 3.6% less I/O time with chains migrating than without (353 tests
-compared) and 1.7% less than stock (356; 2.4% as recorded, before crossings were ended at
-the browser's stamp). The saving is in the client-scope specs (17.1% and 19.2% less); the
-other directories together wait 1.4% less than the same build without migration and 1.2%
-more than stock. The port opens a new websocket on every console load,
-and its first reply (`/admin/serverinfo`, about 48 KB) starts in slow start: a median
-277 ms against stock's 241 ms, once per test. On the link model before TCP the two
-whole-suite figures read 4.9% and 10.0% as recorded. Details in the port README.
+function) compile with `closures` and run on a session twin as one crossing. Over the
+whole suite (434 tests, 3 rounds per transport at 80 ms RTT + 20 Mbit/s on the TCP link
+model, 262–264 migrated crossings per run) the same build waits 4.2% less I/O time with
+chains migrating than without over HTTP/2, and 3.6% less over HTTP/1.1. Most of that is in
+the client-scope specs (21% and 17% less there, 1.3–1.4% in the rest).
+
+Against stock it waits 8.1% less over HTTP/2 and 1.7% less over HTTP/1.1. One call makes
+that difference: `/admin/serverinfo`, about 48 KB on the session, takes a median 138 ms when
+the socket shares the page's HTTP/2 connection and 277 ms on a socket with its own, against
+stock's 241. Stock sends it uncompressed (323 KB). If a proxy compressed it, the 8.1% would
+be about 2%, by an estimate that no run has tested. Details in the port README.
 
 How a ported bundle is served by `kc.sh` rather than Vite, settled by reading the tree:
 
