@@ -8,7 +8,20 @@
 // (socket.io rides the API origin).
 import { createServer, request, type Server } from "node:http";
 import { connect } from "node:net";
-import { createGzip, constants } from "node:zlib";
+import { createGzip, constants, type Gzip } from "node:zlib";
+
+/** What a compressing reverse proxy does with one response: null to pass it as it is, or
+ *  the gzip stream its body goes through, with `headers` changed to match. Shared with the
+ *  HTTP/2 front (h2-front.mts). */
+export function gzipFor(method: unknown, offered: unknown, status: number, headers: Record<string, unknown>): Gzip | null {
+  const type = String(headers["content-type"] || "");
+  if (method === "HEAD" || status === 204 || status === 304 || headers["content-encoding"] || !/\bgzip\b/i.test(String(offered || "")) ||
+    !/json|text\/|javascript|\+xml|svg/.test(type) || /event-stream/.test(type)) return null;
+  delete headers["content-length"];
+  headers["content-encoding"] = "gzip";
+  // SYNC_FLUSH: chunked responses keep flowing chunk by chunk, like nginx
+  return createGzip({ flush: constants.Z_SYNC_FLUSH });
+}
 
 export function gzipProxy(listenPort: number, targetPort: number): Server {
   const srv = createServer((req, res) => {
@@ -17,23 +30,10 @@ export function gzipProxy(listenPort: number, targetPort: number): Server {
       { host: "127.0.0.1", port: targetPort, path: req.url, method: req.method, headers: { ...req.headers, "accept-encoding": "identity" } },
       (ur) => {
         const status = ur.statusCode ?? 502;
-        const type = String(ur.headers["content-type"] || "");
-        const compressible =
-          /\bgzip\b/i.test(String(req.headers["accept-encoding"] || "")) &&
-          !ur.headers["content-encoding"] &&
-          /json|text\/|javascript|\+xml|svg/.test(type) && !/event-stream/.test(type) &&
-          status !== 204 && status !== 304;
         const headers: Record<string, string | string[] | number | undefined> = { ...ur.headers };
-        if (compressible) {
-          delete headers["content-length"];
-          headers["content-encoding"] = "gzip";
-          res.writeHead(status, headers);
-          // SYNC_FLUSH: chunked responses keep flowing chunk by chunk, like nginx
-          ur.pipe(createGzip({ flush: constants.Z_SYNC_FLUSH })).pipe(res);
-        } else {
-          res.writeHead(status, headers);
-          ur.pipe(res);
-        }
+        const gz = gzipFor(req.method, req.headers["accept-encoding"], status, headers);
+        res.writeHead(status, headers);
+        (gz ? ur.pipe(gz) : ur).pipe(res);
       },
     );
     up.on("error", () => { res.statusCode = 502; res.end(); });

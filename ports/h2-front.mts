@@ -8,6 +8,9 @@
 // A second listener proxies the clients that negotiated HTTP/1.1 (the relay routes by
 // ALPN): Playwright's node-side client (page.request) speaks nothing else.
 //
+// With `gzip` it also compresses responses, as such proxies commonly do (gzip-proxy.mts).
+// Session sockets are untouched: their frames are already deflated.
+//
 // The browser then reaches page and session over ONE TCP connection per context, as it
 // does behind a real HTTP/2 deployment, so the socket's first reply no longer starts a
 // cold connection. `isWs(relayPort, stream)` says which streams are sockets, for the
@@ -18,6 +21,7 @@ import http2 from "node:http2";
 import net from "node:net";
 import { randomBytes } from "node:crypto";
 import { isWebSocketConnect, WS_PATH } from "tierless/server";
+import { gzipFor } from "./gzip-proxy.mts";
 
 // connection-specific headers: HTTP/2 forbids them, and the upstream hop sets its own
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "host", "http2-settings"]);
@@ -30,18 +34,18 @@ export interface H2Front {
   /** Whether `stream` on the connection from relay port `relayPort` is a WebSocket. */
   isWs(relayPort: number, stream: number): boolean;
   /** Requests proxied (`h1` of them over HTTP/1.1; `failed`: the upstream broke off, so
-   *  the client got a 502 or a reset), sockets the gateway accepted (`deflated`: with
+   *  the client got a 502 or a reset; `gzipped`: compressed here), sockets the gateway accepted (`deflated`: with
    *  permessage-deflate), sockets it did not (`rejected`), and WebSocket upgrades refused
    *  on the HTTP/1.1 listener (`refused`): a browser socket that did not ride its page's
    *  HTTP/2 connection. A healthy run has no failed, rejected or refused. `foreign`: sockets
    *  turned away either way that a page of ANOTHER origin opened (a test that loads the
    *  app at the server's own address); the gateway's origin gate stops them in any mode. */
-  counts: { requests: number; h1: number; failed: number; sockets: number; deflated: number; rejected: number; refused: number; foreign: number };
+  counts: { requests: number; h1: number; failed: number; gzipped: number; sockets: number; deflated: number; rejected: number; refused: number; foreign: number };
 }
 
-export function h2Front({ listen, listenH1, page, gateway }: { listen: number; listenH1: number; page: number; gateway?: number }): H2Front {
+export function h2Front({ listen, listenH1, page, gateway, gzip }: { listen: number; listenH1: number; page: number; gateway?: number; gzip?: boolean }): H2Front {
   const sockets = new Map<number, Set<number>>();         // relay port -> its socket streams
-  const counts = { requests: 0, h1: 0, failed: 0, sockets: 0, deflated: 0, rejected: 0, refused: 0, foreign: 0 };
+  const counts = { requests: 0, h1: 0, failed: 0, gzipped: 0, sockets: 0, deflated: 0, rejected: 0, refused: 0, foreign: 0 };
   const agent = new http.Agent({ keepAlive: true });
   const server = http2.createServer({ settings: { enableConnectProtocol: true } });
   server.on("session", (session) => {
@@ -59,7 +63,13 @@ export function h2Front({ listen, listenH1, page, gateway }: { listen: number; l
     for (const [k, v] of Object.entries(headers)) if (!k.startsWith(":") && !HOP.has(k)) out[k] = v;
     return http.request({ host: "127.0.0.1", port: gateway && (path === WS_PATH || path.startsWith(WS_PATH + "/")) ? gateway : page, method, path, headers: out as http.OutgoingHttpHeaders, agent }, onResponse);
   };
-  const backHeaders = (res: http.IncomingMessage): Headers => Object.fromEntries(Object.entries(res.headers).filter(([k]) => !HOP.has(k)));
+  // the upstream's answer as the client gets it: its headers and its body
+  const answer = (res: http.IncomingMessage, method: unknown, offered: unknown): { headers: Headers; body: NodeJS.ReadableStream } => {
+    const headers: Headers = Object.fromEntries(Object.entries(res.headers).filter(([k]) => !HOP.has(k)));
+    const gz = gzip ? gzipFor(method, offered, res.statusCode!, headers) : null;
+    if (gz) counts.gzipped++;
+    return { headers, body: gz ? res.pipe(gz) : res };
+  };
 
   // An upstream that breaks off must reach the client as a broken response, as it would
   // through a TCP pipe: `fail` answers 502 before the headers and resets after them.
@@ -73,8 +83,9 @@ export function h2Front({ listen, listenH1, page, gateway }: { listen: number; l
     const req = upstream(String(headers[":method"]), String(headers[":path"]), headers[":authority"], headers, (res) => {
       res.on("end", () => { over = true; });
       res.on("close", fail);                                // closed before its end: a cut body
-      try { stream.respond({ ":status": res.statusCode, ...backHeaders(res) } as http2.OutgoingHttpHeaders); } catch { fail(); res.destroy(); return; }
-      res.pipe(stream);
+      const { headers: back, body } = answer(res, headers[":method"], headers["accept-encoding"]);
+      try { stream.respond({ ":status": res.statusCode, ...back } as http2.OutgoingHttpHeaders); } catch { fail(); res.destroy(); return; }
+      body.pipe(stream);
     });
     req.on("error", fail);
     stream.on("error", () => {});
@@ -93,8 +104,9 @@ export function h2Front({ listen, listenH1, page, gateway }: { listen: number; l
     const out = upstream(req.method!, req.url!, req.headers.host, req.headers, (back) => {
       back.on("end", () => { over = true; });
       back.on("close", fail);
-      res.writeHead(back.statusCode!, backHeaders(back) as http.OutgoingHttpHeaders);
-      back.pipe(res);
+      const { headers, body } = answer(back, req.method, req.headers["accept-encoding"]);
+      res.writeHead(back.statusCode!, headers as http.OutgoingHttpHeaders);
+      body.pipe(res);
     });
     out.on("error", fail);
     res.on("close", () => { if (!over) { over = true; out.destroy(); } });

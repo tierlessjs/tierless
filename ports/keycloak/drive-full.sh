@@ -4,6 +4,8 @@
 #   bash ports/keycloak/drive-full.sh        (RTT_MS=80 TIERLESS_BPS=20000000 ROUNDS=3)
 #   TIERLESS_H2=1 bash ports/keycloak/drive-full.sh   (page and socket over one HTTP/2
 #                                                      connection, ports/h2-front.mts)
+#   TIERLESS_H2=1 TIERLESS_GZIP=1 bash ports/keycloak/drive-full.sh   (that front compresses
+#                                                      what the server sends uncompressed)
 #
 #   baseline  stock build
 #   fetch     ported build, nothing migrates
@@ -19,7 +21,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 RTT="${RTT_MS:-80}"; BPS="${TIERLESS_BPS:-20000000}"; ROUNDS="${ROUNDS:-3}"; SHARDS="${SHARDS:-4}"
-H2="$([ -n "${TIERLESS_H2:-}" ] && echo -h2)"
+H2="$([ -n "${TIERLESS_H2:-}" ] && echo -h2)$([ -n "${TIERLESS_GZIP:-}" ] && echo -gzip)"
 LABEL="$([ "$BPS" != 0 ] && echo "$((BPS / 1000000))mbit" || echo "rtt$RTT")$H2"
 OUT="${OUT:-ports/keycloak/results/full-$LABEL}"
 PROFILE="$PWD/ports/work/keycloak/profile-full.json"
@@ -34,14 +36,14 @@ done
 if [ ! -s "$PROFILE" ]; then
   echo "## profiling run ($(date -u +%H:%M))"
   # the profiling run is unshaped, whatever the measured runs are
-  env -u TIERLESS_H2 -u TIERLESS_BPS TIERLESS_PROFILE_RUN=1 timeout 7200 node ports/keycloak/suite.mts > ports/work/keycloak/profile-full.log 2>&1
+  env -u TIERLESS_H2 -u TIERLESS_GZIP -u TIERLESS_BPS TIERLESS_PROFILE_RUN=1 timeout 7200 node ports/keycloak/suite.mts > ports/work/keycloak/profile-full.log 2>&1
   node ports/build-profile.mts ports/work/keycloak/trace.jsonl ports/work/keycloak/src/js/apps/admin-ui/dist-tierless/ "$PROFILE" | head -2
   [ -s "$PROFILE" ] || { echo "!! no profile: ports/work/keycloak/profile-full.log"; exit 1; }
 fi
 mkdir -p "$OUT"
 # one transport per directory: its rows are compared with each other (a directory from
 # before this marker holds HTTP/1.1 runs)
-TRANSPORT="$([ -n "$H2" ] && echo http2 || echo http1)"
+TRANSPORT="$([ -n "${TIERLESS_H2:-}" ] && echo http2 || echo http1)$([ -n "${TIERLESS_GZIP:-}" ] && echo -gzip)"
 if [ -n "$(ls "$OUT")" ] && [ "$(cat "$OUT/transport" 2>/dev/null || echo http1)" != "$TRANSPORT" ]; then echo "!! $OUT holds runs of the other transport"; exit 1; fi
 echo "$TRANSPORT" > "$OUT/transport"
 BOOT="$(cat /proc/sys/kernel/random/boot_id)"   # one per container

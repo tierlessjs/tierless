@@ -29,7 +29,7 @@ if (TRUTH && RTT) { console.error("pick one: TIERLESS_WIRE_TRUTH (bytes) or TIER
 if (BUDGET && !TRUTH) { console.error("TIERLESS_WIRE_BUDGET composes with TIERLESS_WIRE_TRUTH=1 — set both"); process.exit(2); }
 const WORK = fileURLToPath(new URL(`../work/${VARIANT}/`, import.meta.url));
 const SRC = path.join(WORK, "src/js/apps/admin-ui/");
-const OUT = path.join(WORK, `measure${TRUTH ? "-truth" : ""}${RTT ? `-rtt${RTT}` : ""}${process.env.TIERLESS_BPS ? `-bps${process.env.TIERLESS_BPS}` : ""}${process.env.TIERLESS_H2 ? "-h2" : ""}.jsonl`);
+const OUT = path.join(WORK, `measure${TRUTH ? "-truth" : ""}${RTT ? `-rtt${RTT}` : ""}${process.env.TIERLESS_BPS ? `-bps${process.env.TIERLESS_BPS}` : ""}${process.env.TIERLESS_H2 ? "-h2" : ""}${process.env.TIERLESS_GZIP ? "-gzip" : ""}.jsonl`);
 
 // RUN PROTOCOL (docs/corpus.md): TIERLESS_PROFILE_RUN=1 is a PROFILING run — the browser
 // traces every compiled method run to trace.jsonl; TIERLESS_PROFILE=<profile.json> is a
@@ -106,12 +106,15 @@ if (BPS && !RTT) { console.error("TIERLESS_BPS shapes the RTT relays: set TIERLE
 // takes the same path. Without it, page and socket ride separate HTTP/1.1 relays.
 const H2 = !!process.env.TIERLESS_H2;
 if (H2 && !RTT) { console.error("TIERLESS_H2 shapes the RTT relays: set TIERLESS_RTT_MS too"); process.exit(2); }
+// TIERLESS_GZIP=1: that front also compresses what Keycloak sends uncompressed, on every arm
+const GZIP = !!process.env.TIERLESS_GZIP;
+if (GZIP && !H2) { console.error("TIERLESS_GZIP compresses in the HTTP/2 front: set TIERLESS_H2 too"); process.exit(2); }
 let front: H2Front | undefined;
 if (RTT) {
   const link = BPS ? makeLink(BPS) : undefined;
   if (H2) {
     const { key, cert, trustFlag } = relayCert(WORK);
-    const f = h2Front({ listen: 18444, listenH1: 18445, page: 8080, gateway: 8180 });
+    const f = h2Front({ listen: 18444, listenH1: 18445, page: 8080, gateway: 8180, gzip: GZIP });
     f.server.unref(); f.h1.unref();
     front = f;
     // the relay routes by the protocol each client negotiated: browsers take h2
@@ -120,7 +123,7 @@ if (RTT) {
     pageUrl = "https://localhost:18443";
     process.env.TIERLESS_WS_URL = "wss://localhost:18443/__tierless";
     process.env.TIERLESS_TRUST_FLAG = trustFlag;          // the suite's browser trusts the relay's certificate (pw-wrapper.mts)
-    console.log(`RTT injection over HTTP/2: ${RTT} ms via 18443 (TLS) -> 18444 (h2 front; 18445 for HTTP/1.1 clients) -> 8080 page, 8180 sockets`);
+    console.log(`RTT injection over HTTP/2: ${RTT} ms via 18443 (TLS) -> 18444 (h2 front${GZIP ? ", compressing" : ""}; 18445 for HTTP/1.1 clients) -> 8080 page, 8180 sockets`);
   } else {
     delayProxy(18080, 8080, RTT / 2, undefined, link).unref();
     delayProxy(18180, 8180, RTT / 2, undefined, link, wsIoTap).unref();   // the session socket: crossings timed here
@@ -189,6 +192,7 @@ if (RTT && !PROFILE_RUN) {
 }
 if (front) {
   const c = front.counts;
-  console.log(`h2 front: ${c.requests} requests (${c.h1} over HTTP/1.1, ${c.failed} failed), ${c.sockets} sockets (${c.deflated} deflated, ${c.rejected} rejected, ${c.refused} refused off HTTP/2, ${c.foreign} from another origin's page)`);
+  console.log(`h2 front: ${c.requests} requests (${c.h1} over HTTP/1.1, ${c.failed} failed, ${c.gzipped} gzipped), ${c.sockets} sockets (${c.deflated} deflated, ${c.rejected} rejected, ${c.refused} refused off HTTP/2, ${c.foreign} from another origin's page)`);
+  if (GZIP && !c.gzipped) notClean("the h2 front compressed nothing");
   if (c.failed || c.rejected || c.refused || c.deflated !== c.sockets) notClean("the h2 front saw a broken upstream, a socket rejected or off HTTP/2, or one without deflate");
 }

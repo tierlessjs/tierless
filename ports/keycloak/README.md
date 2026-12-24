@@ -351,13 +351,15 @@ bash ports/keycloak/drive-pair.sh                 # floor arms (wall clock)
 MODE=truth bash ports/keycloak/drive-pair.sh      # truth+budget arms (bytes)
 bash ports/keycloak/drive-full.sh                 # whole suite, three arms (I/O wait)
 TIERLESS_H2=1 bash ports/keycloak/drive-full.sh   # the same over HTTP/2
+TIERLESS_H2=1 TIERLESS_GZIP=1 bash ports/keycloak/drive-full.sh   # and with responses compressed
 ```
 
 **Over HTTP/2** (`TIERLESS_H2=1`, any shaped run) the page and its session socket share one
 TLS connection, as behind an HTTP/2 reverse proxy. The latency relay terminates TLS on
 :18443; `ports/h2-front.mts` proxies requests to Keycloak over HTTP/1.1 and bridges the
-socket, an Extended CONNECT stream (RFC 8441), to the gateway. What the setup does not
-show or adds:
+socket, an Extended CONNECT stream (RFC 8441), to the gateway. With `TIERLESS_GZIP=1` it
+also gzips, on every arm, the text, JSON and scripts Keycloak sends uncompressed. What the
+setup does not show or adds:
 
 - TLS handshakes and record overhead are not in the link model.
 - The proxy costs a request 0.4–0.55 ms more than a crossing (two measurements on an idle
@@ -420,9 +422,9 @@ the difference is not significant (p = 0.06–0.15), but a slightly higher rate 
 not ruled out. At 90 ms round trip it hung every time (40 of 40).
 
 **Three identity-provider tests hard-code `http://localhost:8080`**, so behind a relay, which
-gives the console another origin, they fail on every arm in every run:
-`default-trust.spec.ts:33`, `oidc.spec.ts:36` and `saml-signature-defaults.spec.ts:7`. They
-pass on both consoles without one (`results/floor/`).
+gives the console another origin, they failed on every arm in every run measured before
+test patch 0006 (2026-12-24): `default-trust.spec.ts:33`, `oidc.spec.ts:36` and
+`saml-signature-defaults.spec.ts:7`. With it they pass on all three arms.
 
 `clients/advanced.spec.ts:176` fails against the STOCK bundle too, verified in isolation.
 `realm-roles/main.spec.ts:117`, `realm-settings/events.spec.ts:33` and
