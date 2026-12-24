@@ -294,7 +294,8 @@ HTTP/2: `node ports/report-io.mts ports/keycloak/results/full-20mbit-h2 --cross-
 measured 2026-12-22 to 24. HTTP/1.1: `results/full-20mbit-v3`, `--cross-end=2.3`, 2026-12-18
 and 19. One more HTTP/1.1 round on the HTTP/2 runs' code (`results/full-20mbit-h1-control`,
 `--cross-end=1.4`, 2026-12-24) reads −2.8%, −0.6% and +2.3%, so the transport makes the
-difference, not the code or the day.
+difference, not the code or the day. Wall clock counts against the migrating arm: only its
+runs seed localStorage, which delays each page start by 40–50 ms (about 0.5%, calculated).
 
 **One call makes that difference.** Every console load asks for `/admin/serverinfo`, and on
 the port it is the first crossing on the socket, about 48 KB after deflate. A socket with its
@@ -317,9 +318,10 @@ not depend on it, since both its arms get the same reply.
 **Migration saves where calls chain.** Over HTTP/2, 19.2 of the 26.5 s it saves are in
 `client-scope`, 4.7 s in `clients` (−4.0%, 64 tests) and 1.7 s in `autentication` (−3.4%, 30
 tests); the other 12 directories are each within 0.7 s of level. A resume takes a median
-106 ms. The first on each gateway process takes 220–491 ms (median 290), most likely because
-the gateway loads every compiled module then, so `realm-settings/localization.spec.ts:38`,
-which always holds one, waits a median 134 ms more when migrating.
+106 ms. The first on each gateway process takes 220–491 ms (median 290), mostly because the
+gateway loads all 73 compiled modules then: with the modules loaded at gateway start it took
+158–187 ms instead of 270–291 (3 boots each). `realm-settings/localization.spec.ts:38` always
+holds one, so it waits a median 134 ms more when migrating.
 
 **What the port costs over HTTP/2.** A small reply written behind a large one waits for it.
 When the console boots straight into a test's realm, the read of that realm is stuck behind
@@ -409,11 +411,13 @@ of 9 on others. Neither says anything about the transport.
 **`users/main.spec.ts:285` races the console's refresh after a save**, on every arm. The
 console shows the "saved" alert, then refetches the user and resets the form. The test adds
 its next attribute row as soon as it notices the alert; when the reset lands after that, the
-row is gone and the test waits out its 180 s. The unmodified test at 80 ms over HTTP/2 hung
-in 10 of 36 runs on stock, 15 of 36 with nothing migrating and 8 of 30 migrating
-(2026-12-24), too close to tell the arms apart (p = 0.15 over all repeats). In 200
-instrumented runs the order of click and reset decided every one; at 70 ms round trip it
-hung in 2 of 32, at 90 ms in 32 of 32, and with a wait for the reset in 0 of 32.
+row is gone and the test waits out its 180 s. In 200 instrumented runs that order decided
+every one, and with a wait before the next row it passed 52 of 52. Repeated unmodified at
+80 ms over HTTP/2 (2026-12-24) it hung in 22 of 96 runs on stock, 31 of 81 with nothing
+migrating and 12 of 45 migrating. How long the server has been up matters most: over all
+repeats 77% of the first 4 runs after a boot hung and 23% from the 11th on. Between the arms
+the difference is not significant (p = 0.06–0.15), but a slightly higher rate on the port is
+not ruled out. At 90 ms round trip it hung every time (40 of 40).
 
 **Three identity-provider tests hard-code `http://localhost:8080`**, so behind a relay, which
 gives the console another origin, they fail on every arm in every run:
