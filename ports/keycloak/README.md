@@ -176,7 +176,8 @@ rebuilt, the four specs that exercise the chains (`autentication/flows.spec.ts`,
 `identity-providers/saml.spec.ts`, `organization/idp.spec.ts`, `users/main.spec.ts`) and
 the seven realm-settings spec files whose saves migrate, run on the locked profile at
 80 ms + 20 Mbit/s: 78 of 81 pass. `realm-settings/oid4vci-attributes.spec.ts:365` fails
-on every arm in every run. The other two are flaky across arms.
+on every arm in nearly every run. The other two race the console on every arm: `:315` of the
+same spec (next) and `users/main.spec.ts:285` ("Known failures").
 
 `oid4vci-attributes.spec.ts:315` races the console twice, on every arm (a step-logging
 copy of the test, 6 runs per arm, 2026-11-14). After a save the console re-fetches the
@@ -189,11 +190,6 @@ the server about 70 ms after clicking save: in an instrumented migrating run tha
 returned the old value, and the right one once the second alert was up 190 ms later. The
 save itself is correct on every arm; in the full suite the test failed in all 6 migrating
 runs and in 3 of 6 others.
-
-`users/main.spec.ts:285` saves its attribute (the PUT succeeds) and then hangs on a later
-form step until the 180 s timeout — it also edits a form right after a save's alert, but
-was not instrumented. It hung here and in a repeat, passed in all 3 re-measured migrating
-runs below, and hung in 2 of 4 nothing-migrating runs on 2026-11-03.
 
 The first full-suite run after module code by name found a compiler bug: the gateway
 bundle keeps only the imports the machine text references, and a spread's dots
@@ -410,9 +406,20 @@ read sees old rows, no rows or the right rows depending on the machine's speed. 
 container `scope:155` failed 9 of 11 runs over HTTP/1.1, stock included, where it passed 8
 of 9 on others. Neither says anything about the transport.
 
-Three specs fail on BOTH arms and are environmental or upstream, not the port —
-`identity-providers/default-trust.spec.ts:33`, `identity-providers/oidc.spec.ts:36` (it
-fetches a discovery URL) and `identity-providers/saml-signature-defaults.spec.ts:7`.
+**`users/main.spec.ts:285` races the console's refresh after a save**, on every arm. The
+console shows the "saved" alert, then refetches the user and resets the form. The test adds
+its next attribute row as soon as it notices the alert; when the reset lands after that, the
+row is gone and the test waits out its 180 s. The unmodified test at 80 ms over HTTP/2 hung
+in 10 of 36 runs on stock, 15 of 36 with nothing migrating and 8 of 30 migrating
+(2026-12-24), too close to tell the arms apart (p = 0.15 over all repeats). In 200
+instrumented runs the order of click and reset decided every one; at 70 ms round trip it
+hung in 2 of 32, at 90 ms in 32 of 32, and with a wait for the reset in 0 of 32.
+
+**Three identity-provider tests hard-code `http://localhost:8080`**, so behind a relay, which
+gives the console another origin, they fail on every arm in every run:
+`default-trust.spec.ts:33`, `oidc.spec.ts:36` and `saml-signature-defaults.spec.ts:7`. They
+pass on both consoles without one (`results/floor/`).
+
 `clients/advanced.spec.ts:176` fails against the STOCK bundle too, verified in isolation.
 `realm-roles/main.spec.ts:117`, `realm-settings/events.spec.ts:33` and
 `identity-providers/saml.spec.ts:78` are flaky on both arms across runs; a failure
