@@ -1,0 +1,111 @@
+{"id":"clients/main.spec.ts:43 › Clients test › Should test clientId required","status":"passed","retry":0,"durationMs":7590,"startMs":1798148582645,"ioWaitMs":1213}
+{"id":"clients/main.spec.ts:48 › Clients test › Cancel create should return to clients","status":"passed","retry":0,"durationMs":6712,"startMs":1798148592734,"ioWaitMs":1282}
+{"id":"clients/main.spec.ts:54 › Clients test › Should be able to create a client","status":"passed","retry":0,"durationMs":6903,"startMs":1798148599463,"ioWaitMs":1370}
+{"id":"clients/main.spec.ts:67 › Clients test › Should fail creating client that already exists","status":"passed","retry":0,"durationMs":6694,"startMs":1798148606393,"ioWaitMs":1321}
+{"id":"clients/main.spec.ts:82 › Clients test › Create client","status":"passed","retry":0,"durationMs":7808,"startMs":1798148613101,"ioWaitMs":1713}
+{"id":"clients/main.spec.ts:112 › Clients test › Search for clients","status":"passed","retry":0,"durationMs":5836,"startMs":1798148620922,"ioWaitMs":1384}
+{"id":"clients/main.spec.ts:133 › Clients test › Clients import › Import client","status":"passed","retry":0,"durationMs":6158,"startMs":1798148626769,"ioWaitMs":1305}
+{"id":"clients/registration-policies.spec.ts:45 › Client registration policies tab › Anonymous client policies subtab › check anonymous clients list is not empty","status":"passed","retry":0,"durationMs":5756,"startMs":1798148634001,"ioWaitMs":1079}
+{"id":"clients/registration-policies.spec.ts:50 › Client registration policies tab › Anonymous client policies subtab › add anonymous client registration policy","status":"passed","retry":0,"durationMs":6401,"startMs":1798148640341,"ioWaitMs":1539}
+{"id":"clients/registration-policies.spec.ts:64 › Client registration policies tab › Anonymous client policies subtab › edit anonymous client registration policy","status":"passed","retry":0,"durationMs":6352,"startMs":1798148646752,"ioWaitMs":1536}
+{"id":"clients/registration-policies.spec.ts:78 › Client registration policies tab › Anonymous client policies subtab › delete anonymous client registration policy","status":"passed","retry":0,"durationMs":5818,"startMs":1798148653116,"ioWaitMs":1468}
+{"id":"clients/registration-policies.spec.ts:97 › Client registration policies tab › Authenticated client policies subtab › check authenticated clients list is not empty","status":"passed","retry":0,"durationMs":5537,"startMs":1798148658947,"ioWaitMs":1261}
+{"id":"clients/registration-policies.spec.ts:102 › Client registration policies tab › Authenticated client policies subtab › add authenticated client registration policy","status":"passed","retry":0,"durationMs":6403,"startMs":1798148664493,"ioWaitMs":1567}
+{"id":"clients/registration-policies.spec.ts:116 › Client registration policies tab › Authenticated client policies subtab › edit authenticated client registration policy","status":"passed","retry":0,"durationMs":6305,"startMs":1798148670909,"ioWaitMs":1565}
+{"id":"clients/registration-policies.spec.ts:129 › Client registration policies tab › Authenticated client policies subtab › delete authenticated client registration policy","status":"passed","retry":0,"durationMs":6001,"startMs":1798148677228,"ioWaitMs":1567}
+{"id":"clients/registration-policies.spec.ts:151 › Accessibility tests for client registration policies › Check accessibility violations","status":"passed","retry":0,"durationMs":5924,"startMs":1798148683819,"ioWaitMs":1029}
+{"id":"clients/role.spec.ts:80 › Roles tab test › should fail to create client role with empty name","status":"passed","retry":0,"durationMs":7236,"startMs":1798148689774,"ioWaitMs":1269}
+{"id":"clients/role.spec.ts:92 › Roles tab test › should create client role","status":"passed","retry":0,"durationMs":7535,"startMs":1798148697807,"ioWaitMs":1636}
+{"id":"clients/role.spec.ts:102 › Roles tab test › should update client role description","status":"failed","retry":0,"durationMs":11874,"startMs":1798148705352,"ioWaitMs":1431}
+{"id":"clients/role.spec.ts:114 › Roles tab test › should add and delete attribute to client role","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/role.spec.ts:133 › Roles tab test › should fail to create duplicate client role","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/role.spec.ts:146 › Roles tab test › should search existing and non-existing client role","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/role.spec.ts:166 › Roles tab test › should handle associated realm roles","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/role.spec.ts:183 › Roles tab test › should handle associated client roles","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/role.spec.ts:194 › Roles tab test › should delete client role","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/role.spec.ts:204 › Roles tab test › Should delete client role from role details test","status":"skipped","retry":0,"durationMs":0,"startMs":1798148717752,"ioWaitMs":0}
+{"id":"clients/saml.spec.ts:59 › Fine Grain SAML Endpoint Configuration › should set Terms of service URL","status":"passed","retry":0,"durationMs":5793,"startMs":1798148718601,"ioWaitMs":155}
+{"id":"clients/saml.spec.ts:75 › Fine Grain SAML Endpoint Configuration › should show error for invalid terms of service URL","status":"passed","retry":0,"durationMs":5927,"startMs":1798148728870,"ioWaitMs":1195}
+{"id":"clients/saml.spec.ts:107 › Clients SAML tests › should display the saml sections on details screen","status":"passed","retry":0,"durationMs":5671,"startMs":1798148734893,"ioWaitMs":526}
+{"id":"clients/saml.spec.ts:113 › Clients SAML tests › should save force name id format","status":"passed","retry":0,"durationMs":5893,"startMs":1798148743223,"ioWaitMs":1101}
+{"id":"clients/saml.spec.ts:119 › Clients SAML tests › should not disable signature when cancel","status":"passed","retry":0,"durationMs":5754,"startMs":1798148749141,"ioWaitMs":1085}
+{"id":"clients/saml.spec.ts:127 › Clients SAML tests › should disable client signature","status":"passed","retry":0,"durationMs":5988,"startMs":1798148754903,"ioWaitMs":1208}
+{"id":"clients/saml.spec.ts:136 › Clients SAML tests › should enable Encryption keys config","status":"passed","retry":0,"durationMs":9553,"startMs":1798148760903,"ioWaitMs":3521}
+{"id":"clients/saml.spec.ts:190 › Clients SAML tests › should check SAML capabilities","status":"passed","retry":0,"durationMs":6124,"startMs":1798148770467,"ioWaitMs":1005}
+{"id":"clients/saml.spec.ts:212 › Clients SAML tests › should check access settings","status":"passed","retry":0,"durationMs":6347,"startMs":1798148776600,"ioWaitMs":1300}
+{"id":"clients/scope.spec.ts:105 › Client details - Client scopes subtab › Should list client scopes","status":"passed","retry":0,"durationMs":7417,"startMs":1798148783061,"ioWaitMs":1216}
+{"id":"clients/scope.spec.ts:111 › Client details - Client scopes subtab › Should search existing client scope by name","status":"passed","retry":0,"durationMs":6870,"startMs":1798148792016,"ioWaitMs":1863}
+{"id":"clients/scope.spec.ts:117 › Client details - Client scopes subtab › Should search non-existent client scope by name","status":"passed","retry":0,"durationMs":7136,"startMs":1798148798893,"ioWaitMs":1867}
+{"id":"clients/scope.spec.ts:122 › Client details - Client scopes subtab › Should add client scope with optional assigned type","status":"passed","retry":0,"durationMs":7771,"startMs":1798148806041,"ioWaitMs":2220}
+{"id":"clients/scope.spec.ts:141 › Client details - Client scopes subtab › Should change item AssignedType to default from search bar","status":"passed","retry":0,"durationMs":8209,"startMs":1798148813825,"ioWaitMs":2611}
+{"id":"clients/scope.spec.ts:155 › Client details - Client scopes subtab › Should show items on next page are more than 11","status":"passed","retry":0,"durationMs":7145,"startMs":1798148822044,"ioWaitMs":1841}
+{"id":"clients/scope.spec.ts:161 › Client details - Client scopes subtab › Should remove client scope","status":"passed","retry":0,"durationMs":7630,"startMs":1798148829200,"ioWaitMs":2549}
+{"id":"clients/scope.spec.ts:170 › Client details - Client scopes subtab › Should remove multiple client scopes from search bar","status":"passed","retry":0,"durationMs":8330,"startMs":1798148836851,"ioWaitMs":2492}
+{"id":"clients/scope.spec.ts:216 › Client scopes evaluate subtab › check effective protocol mappers list","status":"passed","retry":0,"durationMs":7419,"startMs":1798148845638,"ioWaitMs":1330}
+{"id":"clients/scope.spec.ts:226 › Client scopes evaluate subtab › check generated id token and user info","status":"passed","retry":0,"durationMs":7170,"startMs":1798148853891,"ioWaitMs":1782}
+{"id":"events/list.spec.ts:64 › Events tests › User events list empty › Show empty when no save events","status":"passed","retry":0,"durationMs":5140,"startMs":1798148861409,"ioWaitMs":806}
+{"id":"events/list.spec.ts:97 › Events tests › User events with events › Expand item to see more information","status":"passed","retry":0,"durationMs":4847,"startMs":1798148867709,"ioWaitMs":971}
+{"id":"events/list.spec.ts:102 › Events tests › User events with events › Search by user ID","status":"passed","retry":0,"durationMs":4989,"startMs":1798148879916,"ioWaitMs":917}
+{"id":"events/list.spec.ts:116 › Events tests › User events with events › Filters the type select options while typing","status":"passed","retry":0,"durationMs":5141,"startMs":1798148884917,"ioWaitMs":987}
+{"id":"events/list.spec.ts:134 › Events tests › User events with events › Check accessibility on user events tab","status":"passed","retry":0,"durationMs":4169,"startMs":1798148890069,"ioWaitMs":787}
+{"id":"events/list.spec.ts:138 › Events tests › User events with events › Check accessibility on admin events tab","status":"passed","retry":0,"durationMs":5321,"startMs":1798148894258,"ioWaitMs":981}
+{"id":"events/list.spec.ts:143 › Events tests › User events with events › creating user","status":"passed","retry":0,"durationMs":5036,"startMs":1798148899597,"ioWaitMs":1075}
+{"id":"groups/attributes.spec.ts:30 › Attributes › Add/remove attribute","status":"failed","retry":0,"durationMs":5637,"startMs":1798148905127,"ioWaitMs":1281}
+{"id":"groups/list.spec.ts:51 › Group test › Create group test","status":"passed","retry":0,"durationMs":6119,"startMs":1798148911754,"ioWaitMs":1500}
+{"id":"groups/list.spec.ts:70 › Group test › Fail to create group with empty name","status":"passed","retry":0,"durationMs":4790,"startMs":1798148918324,"ioWaitMs":982}
+{"id":"groups/list.spec.ts:78 › Group test › Fail to create group with duplicated name","status":"passed","retry":0,"durationMs":5654,"startMs":1798148923128,"ioWaitMs":1161}
+{"id":"groups/list.spec.ts:105 › Search group under current group › Search group that exists","status":"passed","retry":0,"durationMs":5376,"startMs":1798148929166,"ioWaitMs":993}
+{"id":"groups/list.spec.ts:110 › Search group under current group › Search group that does not exists","status":"passed","retry":0,"durationMs":5237,"startMs":1798148934551,"ioWaitMs":999}
+{"id":"groups/list.spec.ts:115 › Search group under current group › Duplicate group from item bar","status":"failed","retry":0,"durationMs":10325,"startMs":1798148939798,"ioWaitMs":1002}
+{"id":"groups/list.spec.ts:122 › Search group under current group › Delete group from item bar","status":"skipped","retry":0,"durationMs":0,"startMs":1798148950165,"ioWaitMs":0}
+{"id":"groups/list.spec.ts:129 › Search group under current group › Delete group from search bar","status":"skipped","retry":0,"durationMs":0,"startMs":1798148950165,"ioWaitMs":0}
+{"id":"groups/list.spec.ts:137 › Search group under current group › Edit group","status":"skipped","retry":0,"durationMs":0,"startMs":1798148950165,"ioWaitMs":0}
+{"id":"groups/list.spec.ts:147 › Search group under current group › Delete group from group details","status":"skipped","retry":0,"durationMs":0,"startMs":1798148950165,"ioWaitMs":0}
+{"id":"groups/list.spec.ts:155 › Search group under current group › Check a11y violations on groups page","status":"skipped","retry":0,"durationMs":0,"startMs":1798148950165,"ioWaitMs":0}
+{"id":"groups/members.spec.ts:66 › Members › Add member from search bar","status":"passed","retry":0,"durationMs":6180,"startMs":1798148951152,"ioWaitMs":1231}
+{"id":"groups/members.spec.ts:71 › Members › Show members with sub-group users","status":"passed","retry":0,"durationMs":7259,"startMs":1798148958151,"ioWaitMs":2434}
+{"id":"groups/members.spec.ts:96 › Members › Add member from empty state","status":"passed","retry":0,"durationMs":6549,"startMs":1798148965421,"ioWaitMs":1896}
+{"id":"groups/members.spec.ts:104 › Members › Leave group from search bar","status":"passed","retry":0,"durationMs":6388,"startMs":1798148971983,"ioWaitMs":1718}
+{"id":"groups/members.spec.ts:114 › Members › Leave group from item bar","status":"passed","retry":0,"durationMs":5918,"startMs":1798148978382,"ioWaitMs":1719}
+{"id":"groups/members.spec.ts:123 › Members › Show memberships from item bar","status":"passed","retry":0,"durationMs":6865,"startMs":1798148984312,"ioWaitMs":1867}
+{"id":"groups/role.spec.ts:51 › Role mappings › Check empty state","status":"passed","retry":0,"durationMs":5467,"startMs":1798148991718,"ioWaitMs":992}
+{"id":"groups/role.spec.ts:55 › Role mappings › Assign roles from empty state","status":"passed","retry":0,"durationMs":6005,"startMs":1798148997435,"ioWaitMs":1461}
+{"id":"groups/role.spec.ts:64 › Role mappings › Check hide inherited roles option","status":"passed","retry":0,"durationMs":5919,"startMs":1798149003451,"ioWaitMs":1423}
+{"id":"groups/role.spec.ts:72 › Role mappings › Remove roles","status":"passed","retry":0,"durationMs":6020,"startMs":1798149009382,"ioWaitMs":1608}
+{"id":"identity-providers/default-trust.spec.ts:33 › Default Trust identity provider test › should only show trust material settings","status":"passed","retry":0,"durationMs":4727,"startMs":1798149015598,"ioWaitMs":817}
+{"id":"identity-providers/default-trust.spec.ts:57 › Default Trust identity provider test › should create and edit a Default Trust provider","status":"passed","retry":0,"durationMs":6801,"startMs":1798149020339,"ioWaitMs":1384}
+{"id":"identity-providers/jwt-authorization-grant.spec.ts:26 › JWT Authorization Grant identity provider test › should create a JWT Authorization Grant provider with JWKS url","status":"passed","retry":0,"durationMs":6489,"startMs":1798149027170,"ioWaitMs":1448}
+{"id":"identity-providers/jwt-authorization-grant.spec.ts:71 › JWT Authorization Grant identity provider test › should create a JWT Authorization Grant provider with public key pem","status":"passed","retry":0,"durationMs":7645,"startMs":1798149033672,"ioWaitMs":1799}
+{"id":"identity-providers/kubernetes.spec.ts:17 › Kubernetes identity provider test › should create a Kubernetes provider","status":"passed","retry":0,"durationMs":6018,"startMs":1798149041342,"ioWaitMs":1448}
+{"id":"identity-providers/kubernetes.spec.ts:41 › Kubernetes identity provider test › should set and persist federated client assertion max expiration","status":"passed","retry":0,"durationMs":6432,"startMs":1798149047373,"ioWaitMs":1626}
+{"id":"identity-providers/oidc.spec.ts:36 › OIDC identity provider test › should create an OIDC provider using discovery url","status":"passed","retry":0,"durationMs":10364,"startMs":1798149053921,"ioWaitMs":1960}
+{"id":"identity-providers/oidc.spec.ts:93 › Edit OIDC Provider › should add OIDC mapper of type Attribute Importer","status":"passed","retry":0,"durationMs":6830,"startMs":1798149064367,"ioWaitMs":1715}
+{"id":"identity-providers/oidc.spec.ts:102 › Edit OIDC Provider › should add OIDC mapper of type Claim To Role","status":"passed","retry":0,"durationMs":6948,"startMs":1798149071209,"ioWaitMs":1588}
+{"id":"identity-providers/oidc.spec.ts:109 › Edit OIDC Provider › should cancel the addition of the OIDC mapper","status":"passed","retry":0,"durationMs":6463,"startMs":1798149078180,"ioWaitMs":1516}
+{"id":"identity-providers/saml-signature-defaults.spec.ts:7 › should enable SAML signature switches by default","status":"passed","retry":0,"durationMs":5454,"startMs":1798149084661,"ioWaitMs":956}
+{"id":"identity-providers/saml.spec.ts:29 › SAML identity provider test › should create a SAML provider using entity descriptor","status":"passed","retry":0,"durationMs":8454,"startMs":1798149090140,"ioWaitMs":1446}
+{"id":"identity-providers/saml.spec.ts:55 › SAML identity provider test › should add auth constraints to existing SAML provider","status":"passed","retry":0,"durationMs":5927,"startMs":1798149098682,"ioWaitMs":1343}
+{"id":"identity-providers/saml.spec.ts:78 › SAML identity provider test › should add SAML mapper of type SAML mapper","status":"passed","retry":0,"durationMs":6685,"startMs":1798149104626,"ioWaitMs":1626}
+{"id":"identity-providers/saml.spec.ts:78 › SAML identity provider test › should add SAML mapper of type SAML Username Template Importer Mapper","status":"passed","retry":0,"durationMs":6419,"startMs":1798149111326,"ioWaitMs":1643}
+{"id":"identity-providers/saml.spec.ts:78 › SAML identity provider test › should add SAML mapper of type Hardcoded User Session Attribute","status":"passed","retry":0,"durationMs":6631,"startMs":1798149117756,"ioWaitMs":1690}
+{"id":"identity-providers/saml.spec.ts:78 › SAML identity provider test › should add SAML mapper of type Attribute Importer","status":"passed","retry":0,"durationMs":7042,"startMs":1798149124402,"ioWaitMs":1701}
+{"id":"identity-providers/saml.spec.ts:78 › SAML identity provider test › should add SAML mapper of type Hardcoded Role","status":"passed","retry":0,"durationMs":6807,"startMs":1798149131461,"ioWaitMs":1607}
+{"id":"identity-providers/saml.spec.ts:78 › SAML identity provider test › should add SAML mapper of type SAML Attribute To Role","status":"passed","retry":0,"durationMs":6690,"startMs":1798149138282,"ioWaitMs":1665}
+{"id":"identity-providers/saml.spec.ts:87 › SAML identity provider test › should edit SAML settings","status":"passed","retry":0,"durationMs":7717,"startMs":1798149144986,"ioWaitMs":2094}
+{"id":"identity-providers/spiffe.spec.ts:17 › SPIFFE identity provider test › should create a SPIFFE provider","status":"passed","retry":0,"durationMs":6353,"startMs":1798149152731,"ioWaitMs":1458}
+{"id":"masthead/main.spec.ts:24 › Masthead tests › Desktop view › Go to account console and back to admin console","status":"passed","retry":0,"durationMs":3768,"startMs":1798149159178,"ioWaitMs":796}
+{"id":"masthead/main.spec.ts:31 › Masthead tests › Desktop view › Sign out reaches to log in screen","status":"passed","retry":0,"durationMs":4620,"startMs":1798149162958,"ioWaitMs":947}
+{"id":"masthead/main.spec.ts:36 › Masthead tests › Desktop view › Go to realm info","status":"passed","retry":0,"durationMs":4666,"startMs":1798149167590,"ioWaitMs":829}
+{"id":"masthead/main.spec.ts:43 › Masthead tests › Desktop view › Should go to documentation page","status":"passed","retry":0,"durationMs":3502,"startMs":1798149172268,"ioWaitMs":799}
+{"id":"masthead/main.spec.ts:51 › Masthead tests › Desktop view › Enable/disable help mode in desktop mode","status":"passed","retry":0,"durationMs":4476,"startMs":1798149175779,"ioWaitMs":804}
+{"id":"masthead/main.spec.ts:63 › Masthead tests › Desktop view › Check a11y violations on load/ masthead","status":"passed","retry":0,"durationMs":2667,"startMs":1798149180270,"ioWaitMs":301}
+{"id":"masthead/main.spec.ts:88 › Masthead tests › Login works for unprivileged users › Login without privileges to see admin console","status":"passed","retry":0,"durationMs":7593,"startMs":1798149182947,"ioWaitMs":1484}
+{"id":"masthead/main.spec.ts:105 › Masthead tests › Mobile view › Mobile menu is shown when in mobile view","status":"passed","retry":0,"durationMs":3456,"startMs":1798149191426,"ioWaitMs":815}
+{"id":"masthead/main.spec.ts:109 › Masthead tests › Mobile view › Enable/disable help mode in mobile view","status":"passed","retry":0,"durationMs":3610,"startMs":1798149194900,"ioWaitMs":800}
+{"id":"masthead/main.spec.ts:117 › Masthead tests › Mobile view › Check a11y violations on load/ masthead","status":"passed","retry":0,"durationMs":2588,"startMs":1798149198524,"ioWaitMs":302}
+{"id":"masthead/realm.spec.ts:49 › Realm tests › should fail creating duplicated or empty name realm","status":"passed","retry":0,"durationMs":5176,"startMs":1798149201136,"ioWaitMs":992}
+{"id":"masthead/realm.spec.ts:64 › Realm tests › should create Test realm","status":"passed","retry":0,"durationMs":5903,"startMs":1798149206323,"ioWaitMs":1561}
+{"id":"masthead/realm.spec.ts:75 › Realm tests › CRUD test of Disabled realm","status":"passed","retry":0,"durationMs":14090,"startMs":1798149212238,"ioWaitMs":2689}
+{"id":"masthead/realm.spec.ts:97 › Realm tests › should create realm from new a realm","status":"passed","retry":0,"durationMs":6651,"startMs":1798149226339,"ioWaitMs":2492}
+{"id":"masthead/realm.spec.ts:114 › Realm tests › should create realm with special characters","status":"passed","retry":0,"durationMs":6151,"startMs":1798149233001,"ioWaitMs":1673}
+{"id":"masthead/realm.spec.ts:122 › Realm tests › should disable preview if json very long","status":"passed","retry":0,"durationMs":5243,"startMs":1798149239164,"ioWaitMs":986}
