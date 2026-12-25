@@ -1,0 +1,104 @@
+{"id":"realm-settings/i18n.spec.ts:94 › i18n tests › should use THEME localization for fallback when no realm localization exists","status":"passed","retry":0,"durationMs":5029,"startMs":1798163212978,"ioWaitMs":361}
+{"id":"realm-settings/i18n.spec.ts:101 › i18n tests › should use THEME localization for language with existing theme localization","status":"passed","retry":0,"durationMs":3767,"startMs":1798163220297,"ioWaitMs":999}
+{"id":"realm-settings/i18n.spec.ts:108 › i18n tests › should use REALM localization for language when available","status":"passed","retry":0,"durationMs":3837,"startMs":1798163224081,"ioWaitMs":1011}
+{"id":"realm-settings/i18n.spec.ts:116 › i18n tests › should apply plurals and interpolation for THEME localization","status":"passed","retry":0,"durationMs":5071,"startMs":1798163227928,"ioWaitMs":946}
+{"id":"realm-settings/i18n.spec.ts:123 › i18n tests › should apply plurals and interpolation for REALM localization","status":"passed","retry":0,"durationMs":5007,"startMs":1798163233019,"ioWaitMs":914}
+{"id":"realm-settings/import.spec.ts:49 › Partial import test › Opens and closes partial import dialog","status":"passed","retry":0,"durationMs":6044,"startMs":1798163239104,"ioWaitMs":1093}
+{"id":"realm-settings/import.spec.ts:55 › Partial import test › Import button only enabled if JSON has something to import","status":"passed","retry":0,"durationMs":5964,"startMs":1798163246259,"ioWaitMs":1173}
+{"id":"realm-settings/import.spec.ts:63 › Partial import test › Displays user options after multi-realm import","status":"passed","retry":0,"durationMs":6666,"startMs":1798163252234,"ioWaitMs":1310}
+{"id":"realm-settings/import.spec.ts:101 › Partial import test › Displays user options after realm-less import and does the import","status":"passed","retry":0,"durationMs":6991,"startMs":1798163258912,"ioWaitMs":1631}
+{"id":"realm-settings/import.spec.ts:126 › Partial import test › Should clear the input with the button","status":"passed","retry":0,"durationMs":6082,"startMs":1798163265915,"ioWaitMs":1156}
+{"id":"realm-settings/keys.spec.ts:36 › Realm Settings - Keys › Add Providers","status":"passed","retry":0,"durationMs":7526,"startMs":1798163273035,"ioWaitMs":1769}
+{"id":"realm-settings/keys.spec.ts:62 › Realm Settings - Keys › Search providers","status":"passed","retry":0,"durationMs":6145,"startMs":1798163281146,"ioWaitMs":1353}
+{"id":"realm-settings/keys.spec.ts:68 › Realm Settings - Keys › Go to details","status":"passed","retry":0,"durationMs":6359,"startMs":1798163287300,"ioWaitMs":1441}
+{"id":"realm-settings/keys.spec.ts:74 › Realm Settings - Keys › Should search active keys","status":"passed","retry":0,"durationMs":6262,"startMs":1798163293668,"ioWaitMs":1365}
+{"id":"realm-settings/keys.spec.ts:80 › Realm Settings - Keys › Should search passive keys","status":"passed","retry":0,"durationMs":6465,"startMs":1798163299939,"ioWaitMs":1521}
+{"id":"realm-settings/keys.spec.ts:96 › Realm Settings - Keys › Should search disabled keys","status":"passed","retry":0,"durationMs":6389,"startMs":1798163306414,"ioWaitMs":1491}
+{"id":"realm-settings/keys.spec.ts:112 › Realm Settings - Keys › Delete provider","status":"passed","retry":0,"durationMs":6453,"startMs":1798163312810,"ioWaitMs":1509}
+{"id":"realm-settings/localization.spec.ts:38 › Go to localization tab › Locales tab - Add locale","status":"passed","retry":0,"durationMs":6279,"startMs":1798163319733,"ioWaitMs":1197}
+{"id":"realm-settings/localization.spec.ts:55 › Go to localization tab › Locales tab - CRUD bundle › Realm Overrides - Search function","status":"passed","retry":0,"durationMs":6408,"startMs":1798163326414,"ioWaitMs":1550}
+{"id":"realm-settings/localization.spec.ts:66 › Go to localization tab › Locales tab - CRUD bundle › Realm Overrides - Add and delete bundle","status":"passed","retry":0,"durationMs":7513,"startMs":1798163332894,"ioWaitMs":2032}
+{"id":"realm-settings/localization.spec.ts:86 › Go to localization tab › Locales tab - CRUD bundle › Realm Overrides - Edit and cancel edit message bundle","status":"passed","retry":0,"durationMs":7100,"startMs":1798163340419,"ioWaitMs":1910}
+{"id":"realm-settings/login.spec.ts:44 › Realm settings tabs tests › Go to login tab","status":"passed","retry":0,"durationMs":7013,"startMs":1798163348018,"ioWaitMs":1703}
+{"id":"realm-settings/login.spec.ts:58 › Realm settings tabs tests › Toggle passkeys enabled switch","status":"passed","retry":0,"durationMs":6077,"startMs":1798163355594,"ioWaitMs":1347}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:10 › OID4VCI section is hidden in Tokens tab when verifiable credentials are disabled","status":"passed","retry":0,"durationMs":5580,"startMs":1798163362128,"ioWaitMs":896}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:34 › OID4VCI section visibility and jump link in Tokens tab","status":"passed","retry":0,"durationMs":5698,"startMs":1798163367723,"ioWaitMs":904}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:55 › should render fields and save values with correct attribute keys","status":"passed","retry":0,"durationMs":5867,"startMs":1798163373432,"ioWaitMs":1206}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:93 › should persist values after page refresh","status":"passed","retry":0,"durationMs":6472,"startMs":1798163379307,"ioWaitMs":1432}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:147 › should validate form fields and save valid values","status":"passed","retry":0,"durationMs":5661,"startMs":1798163385792,"ioWaitMs":1235}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:205 › should show validation error for values below minimum threshold","status":"passed","retry":0,"durationMs":5720,"startMs":1798163391462,"ioWaitMs":915}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:244 › should save signed metadata, encryption, and batch issuance settings","status":"failed","retry":0,"durationMs":6023,"startMs":1798163397197,"ioWaitMs":1188}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:315 › should save time-based correlation mitigation settings","status":"failed","retry":0,"durationMs":7788,"startMs":1798163403926,"ioWaitMs":1438}
+{"id":"realm-settings/oid4vci-attributes.spec.ts:365 › should save Deflate Compression setting","status":"failed","retry":0,"durationMs":5947,"startMs":1798163412500,"ioWaitMs":1329}
+{"id":"realm-settings/security-defenses.spec.ts:34 › Security defenses › Realm header settings","status":"passed","retry":0,"durationMs":5759,"startMs":1798163419323,"ioWaitMs":1129}
+{"id":"realm-settings/security-defenses.spec.ts:41 › Security defenses › Brute force detection","status":"passed","retry":0,"durationMs":6032,"startMs":1798163425565,"ioWaitMs":1328}
+{"id":"realm-settings/security-defenses.spec.ts:52 › Security defenses › Realm header settings followed by Brute force detection","status":"passed","retry":0,"durationMs":6345,"startMs":1798163431608,"ioWaitMs":1414}
+{"id":"realm-settings/session.spec.ts:30 › Sessions › Add session data when Remember Me is disabled","status":"passed","retry":0,"durationMs":6426,"startMs":1798163438237,"ioWaitMs":1142}
+{"id":"realm-settings/session.spec.ts:48 › Sessions › Add session data when Remember Me is enabled","status":"passed","retry":0,"durationMs":6565,"startMs":1798163445101,"ioWaitMs":1590}
+{"id":"realm-settings/tokens.spec.ts:31 › Realm Settings - Tokens › Add token data","status":"passed","retry":0,"durationMs":7170,"startMs":1798163451962,"ioWaitMs":1152}
+{"id":"realm-settings/user-registration.spec.ts:40 › Realm settings - User registration tab › Add / remove theRole role","status":"passed","retry":0,"durationMs":7256,"startMs":1798163460175,"ioWaitMs":1321}
+{"id":"realm-settings/user-registration.spec.ts:58 › Realm settings - User registration tab › Add default group","status":"passed","retry":0,"durationMs":6526,"startMs":1798163468296,"ioWaitMs":1522}
+{"id":"realm-settings/userprofile.spec.ts:69 › User profile tabs › Attributes sub tab tests › Completes new attribute form and performs cancel","status":"passed","retry":0,"durationMs":7286,"startMs":1798163475143,"ioWaitMs":1343}
+{"id":"realm-settings/userprofile.spec.ts:80 › User profile tabs › Attributes sub tab tests › Completes new attribute form and performs submit","status":"passed","retry":0,"durationMs":7274,"startMs":1798163483134,"ioWaitMs":1506}
+{"id":"realm-settings/userprofile.spec.ts:92 › User profile tabs › Attributes sub tab tests › Modifies existing attribute and performs save","status":"passed","retry":0,"durationMs":7500,"startMs":1798163490420,"ioWaitMs":1500}
+{"id":"realm-settings/userprofile.spec.ts:104 › User profile tabs › Attributes sub tab tests › Adds and removes validator to/from existing attribute and performs save","status":"passed","retry":0,"durationMs":6841,"startMs":1798163497930,"ioWaitMs":1320}
+{"id":"realm-settings/userprofile.spec.ts:127 › User profile tabs › Deletes an attributes group","status":"passed","retry":0,"durationMs":7164,"startMs":1798163504783,"ioWaitMs":1606}
+{"id":"realm-settings/userprofile.spec.ts:134 › User profile tabs › Checks that not required attribute is not present when user is created with email as username and edit username set to disabled","status":"timedOut","retry":0,"durationMs":180212,"startMs":1798163511959,"ioWaitMs":1567}
+{"id":"realm-settings/userprofile.spec.ts:156 › User profile tabs › Checks that not required attribute is not present when user is created/edited with email as username enabled","status":"skipped","retry":0,"durationMs":0,"startMs":1798163692536,"ioWaitMs":0}
+{"id":"realm-settings/userprofile.spec.ts:182 › User profile tabs › Checks that not required attribute with permissions to view/edit is present when user is created","status":"skipped","retry":0,"durationMs":0,"startMs":1798163692536,"ioWaitMs":0}
+{"id":"realm-settings/userprofile.spec.ts:207 › User profile tabs › Checks that required attribute with permissions to view/edit is present and required when user is created","status":"skipped","retry":0,"durationMs":0,"startMs":1798163692537,"ioWaitMs":0}
+{"id":"realm-settings/userprofile.spec.ts:235 › User profile tabs › Checks that attribute group is visible when user with existing attribute is created","status":"skipped","retry":0,"durationMs":0,"startMs":1798163692537,"ioWaitMs":0}
+{"id":"sessions/main.spec.ts:39 › Sessions test › Sessions list view › check item values","status":"passed","retry":0,"durationMs":4875,"startMs":1798163693492,"ioWaitMs":1053}
+{"id":"sessions/main.spec.ts:47 › Sessions test › Sessions list view › go to item accessed clients link","status":"passed","retry":0,"durationMs":4659,"startMs":1798163698471,"ioWaitMs":984}
+{"id":"sessions/main.spec.ts:99 › Offline sessions › check offline token","status":"passed","retry":0,"durationMs":5188,"startMs":1798163703141,"ioWaitMs":1180}
+{"id":"sessions/main.spec.ts:115 › Search › search non-existent session","status":"passed","retry":0,"durationMs":5002,"startMs":1798163708440,"ioWaitMs":1018}
+{"id":"sessions/main.spec.ts:127 › revocation › Clear revocation notBefore","status":"passed","retry":0,"durationMs":5075,"startMs":1798163713453,"ioWaitMs":1061}
+{"id":"sessions/main.spec.ts:136 › revocation › Check if notBefore cleared","status":"passed","retry":0,"durationMs":4591,"startMs":1798163718543,"ioWaitMs":889}
+{"id":"sessions/main.spec.ts:141 › revocation › Set revocation notBefore","status":"passed","retry":0,"durationMs":4745,"startMs":1798163723145,"ioWaitMs":991}
+{"id":"sessions/main.spec.ts:150 › revocation › Push when URI not configured","status":"passed","retry":0,"durationMs":4785,"startMs":1798163727900,"ioWaitMs":1078}
+{"id":"sessions/main.spec.ts:166 › Accessibility tests for sessions › Check a11y violations on load/ sessions","status":"passed","retry":0,"durationMs":4156,"startMs":1798163732697,"ioWaitMs":794}
+{"id":"sessions/main.spec.ts:170 › Accessibility tests for sessions › Check a11y violations on revocation dialog","status":"passed","retry":0,"durationMs":5499,"startMs":1798163736864,"ioWaitMs":893}
+{"id":"sessions/main.spec.ts:176 › Accessibility tests for sessions › Check a11y violations on sign out all active sessions dialog","status":"passed","retry":0,"durationMs":5033,"startMs":1798163742377,"ioWaitMs":897}
+{"id":"user-federation/kerberos.spec.ts:60 › User Fed Kerberos tests › Should create Kerberos provider from empty state","status":"passed","retry":0,"durationMs":6038,"startMs":1798163747436,"ioWaitMs":1141}
+{"id":"user-federation/kerberos.spec.ts:93 › User Fed Kerberos tests › Edit Kerberos provider › Should edit existing Kerberos provider and cancel","status":"timedOut","retry":0,"durationMs":180041,"startMs":1798163753882,"ioWaitMs":1215}
+{"id":"user-federation/kerberos.spec.ts:108 › User Fed Kerberos tests › Edit Kerberos provider › Should edit existing Kerberos provider","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934333,"ioWaitMs":0}
+{"id":"user-federation/kerberos.spec.ts:135 › User Fed Kerberos tests › Edit Kerberos provider › Should set cache policy to evict_daily","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934333,"ioWaitMs":0}
+{"id":"user-federation/kerberos.spec.ts:150 › User Fed Kerberos tests › Edit Kerberos provider › Should set cache policy to evict_weekly","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934333,"ioWaitMs":0}
+{"id":"user-federation/kerberos.spec.ts:166 › User Fed Kerberos tests › Edit Kerberos provider › Should set cache policy to max_lifespan","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934333,"ioWaitMs":0}
+{"id":"user-federation/kerberos.spec.ts:182 › User Fed Kerberos tests › Edit Kerberos provider › Should set cache policy to no_cache","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934333,"ioWaitMs":0}
+{"id":"user-federation/kerberos.spec.ts:195 › User Fed Kerberos tests › Edit Kerberos provider › Should disable an existing Kerberos provider","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934334,"ioWaitMs":0}
+{"id":"user-federation/kerberos.spec.ts:206 › User Fed Kerberos tests › Edit Kerberos provider › Should create new Kerberos provider using the New Provider dropdown","status":"skipped","retry":0,"durationMs":0,"startMs":1798163934334,"ioWaitMs":0}
+{"id":"user-federation/ldap-mapper.spec.ts:78 › User Fed LDAP mapper tests › Delete default mappers","status":"passed","retry":0,"durationMs":8561,"startMs":1798163935388,"ioWaitMs":1804}
+{"id":"user-federation/ldap-mapper.spec.ts:109 › User Fed LDAP mapper tests › Create hardcoded attribute mapper","status":"passed","retry":0,"durationMs":7536,"startMs":1798163944609,"ioWaitMs":1762}
+{"id":"user-federation/ldap-mapper.spec.ts:124 › User Fed LDAP mapper tests › Create hardcoded ldap group mapper","status":"passed","retry":0,"durationMs":7354,"startMs":1798163952155,"ioWaitMs":1660}
+{"id":"user-federation/ldap-mapper.spec.ts:139 › User Fed LDAP mapper tests › Create hardcoded ldap attribute mapper","status":"passed","retry":0,"durationMs":7488,"startMs":1798163959519,"ioWaitMs":1683}
+{"id":"user-federation/ldap-mapper.spec.ts:154 › User Fed LDAP mapper tests › Create hardcoded ldap role mapper","status":"passed","retry":0,"durationMs":8171,"startMs":1798163967022,"ioWaitMs":1758}
+{"id":"user-federation/ldap-mapper.spec.ts:168 › User Fed LDAP mapper tests › Create role ldap mapper","status":"passed","retry":0,"durationMs":7785,"startMs":1798163975204,"ioWaitMs":1700}
+{"id":"user-federation/ldap-mapper.spec.ts:182 › User Fed LDAP mapper tests › Client ID hidden when 'Use Realm Roles Mapping' is on","status":"passed","retry":0,"durationMs":7184,"startMs":1798163982999,"ioWaitMs":1447}
+{"id":"user-federation/ldap.spec.ts:75 › User Federation LDAP tests › Should create LDAP provider from empty state","status":"passed","retry":0,"durationMs":6405,"startMs":1798163990559,"ioWaitMs":1136}
+{"id":"user-federation/ldap.spec.ts:127 › User Federation LDAP tests › Edit provider › Should fail updating advanced settings","status":"passed","retry":0,"durationMs":6962,"startMs":1798163997453,"ioWaitMs":1302}
+{"id":"user-federation/ldap.spec.ts:135 › User Federation LDAP tests › Edit provider › Should update advanced settings","status":"passed","retry":0,"durationMs":7288,"startMs":1798164004501,"ioWaitMs":1560}
+{"id":"user-federation/ldap.spec.ts:161 › User Federation LDAP tests › Edit provider › Should set cache policy to evict_daily","status":"passed","retry":0,"durationMs":7320,"startMs":1798164011800,"ioWaitMs":1535}
+{"id":"user-federation/ldap.spec.ts:177 › User Federation LDAP tests › Edit provider › Should set cache policy to evict_weekly","status":"passed","retry":0,"durationMs":7854,"startMs":1798164019131,"ioWaitMs":1548}
+{"id":"user-federation/ldap.spec.ts:195 › User Federation LDAP tests › Edit provider › Update connection and authentication settings and save","status":"passed","retry":0,"durationMs":6814,"startMs":1798164026997,"ioWaitMs":1322}
+{"id":"users/main.spec.ts:39 › User creation › navigates to the create user page","status":"passed","retry":0,"durationMs":6124,"startMs":1798164034354,"ioWaitMs":1388}
+{"id":"users/main.spec.ts:51 › User creation › creates a new user","status":"passed","retry":0,"durationMs":5506,"startMs":1798164040490,"ioWaitMs":1096}
+{"id":"users/main.spec.ts:64 › User creation › checks temporary admin user existence","status":"passed","retry":0,"durationMs":4470,"startMs":1798164046010,"ioWaitMs":1092}
+{"id":"users/main.spec.ts:77 › User creation › creates a user that joins a group","status":"passed","retry":0,"durationMs":5570,"startMs":1798164050489,"ioWaitMs":1188}
+{"id":"users/main.spec.ts:90 › User creation › creates a user with a password credential","status":"failed","retry":0,"durationMs":12361,"startMs":1798164056068,"ioWaitMs":1872}
+{"id":"users/main.spec.ts:125 › Existing users › searches for an existing user","status":"passed","retry":0,"durationMs":5668,"startMs":1798164069288,"ioWaitMs":1112}
+{"id":"users/main.spec.ts:134 › Existing users › searches for a non-existing user","status":"passed","retry":0,"durationMs":5957,"startMs":1798164075071,"ioWaitMs":1104}
+{"id":"users/main.spec.ts:143 › Existing users › edits a user","status":"passed","retry":0,"durationMs":5706,"startMs":1798164081044,"ioWaitMs":1206}
+{"id":"users/main.spec.ts:163 › Existing users › formats Terms and Conditions accepted timestamp","status":"passed","retry":0,"durationMs":6019,"startMs":1798164086767,"ioWaitMs":1195}
+{"id":"users/main.spec.ts:236 › Existing users › shows validation error for empty required attribute","status":"passed","retry":0,"durationMs":6006,"startMs":1798164092800,"ioWaitMs":1087}
+{"id":"users/main.spec.ts:285 › Existing users › adds unmanaged attributes to a user","status":"timedOut","retry":0,"durationMs":180033,"startMs":1798164098818,"ioWaitMs":1670}
+{"id":"users/main.spec.ts:320 › Existing users › adds unmanaged attributes with multiple values to a user","status":"passed","retry":0,"durationMs":7794,"startMs":1798164279975,"ioWaitMs":1667}
+{"id":"users/main.spec.ts:341 › Existing users › adds a user to a group","status":"passed","retry":0,"durationMs":5873,"startMs":1798164287913,"ioWaitMs":1356}
+{"id":"workflows/main.spec.ts:77 › Workflow CRUD › should create simple workflow from empty state","status":"passed","retry":0,"durationMs":5598,"startMs":1798164293832,"ioWaitMs":1138}
+{"id":"workflows/main.spec.ts:87 › Workflow CRUD › should create complex workflow from create button","status":"passed","retry":0,"durationMs":5565,"startMs":1798164299786,"ioWaitMs":1340}
+{"id":"workflows/main.spec.ts:98 › Workflow CRUD › should modify existing workflow","status":"passed","retry":0,"durationMs":6379,"startMs":1798164305362,"ioWaitMs":1410}
+{"id":"workflows/main.spec.ts:113 › Workflow CRUD › should disable workflow","status":"passed","retry":0,"durationMs":5468,"startMs":1798164311749,"ioWaitMs":1329}
+{"id":"workflows/main.spec.ts:130 › Workflow CRUD › should copy workflow from list","status":"failed","retry":0,"durationMs":10704,"startMs":1798164317228,"ioWaitMs":1317}
+{"id":"workflows/main.spec.ts:138 › Workflow CRUD › should copy workflow from edit page","status":"skipped","retry":0,"durationMs":0,"startMs":1798164328225,"ioWaitMs":0}
+{"id":"workflows/main.spec.ts:147 › Workflow CRUD › should delete workflow from list","status":"skipped","retry":0,"durationMs":0,"startMs":1798164328225,"ioWaitMs":0}
+{"id":"workflows/workflow-user-tab.spec.ts:54 › Workflow tab in Users section › should show pending workflow details","status":"passed","retry":0,"durationMs":5139,"startMs":1798164328984,"ioWaitMs":836}
