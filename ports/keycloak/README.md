@@ -31,7 +31,9 @@ Wall is parity. Two floor pairs agree: +8 ms and +28 ms median per test.
 permessage-deflate compresses it; stock HTTP does not. So this −85% mostly measures
 compression the stock server skips, not per-request overhead, and session bytes are one
 counter, so serverinfo's share of the 24 MB can't be split out. The fair comparison is a
-gzip-baseline arm (nocodb's `drive-apples.sh`); it has not been run.
+gzip-baseline arm (nocodb's `drive-apples.sh`); it has not been run for bytes. For waiting
+it has: with the same compression on every arm, the port's lead over stock falls from 8.1%
+to 2.3% ("The whole suite").
 
 ## Chain migration: fewer round trips, measured
 
@@ -76,7 +78,8 @@ shared by every connection of both relays; `results/chains-20mbit/`,
 was measured before 2026-11-15 on the link model without TCP (no handshake, slow start or
 idle restart; `docs/corpus.md`, "Bandwidth") and has not been re-run on the current model.
 On the current model the port's console boot costs more than stock's over HTTP/1.1 and less
-over HTTP/2, which these figures do not show (see "The whole suite"):
+over HTTP/2, or slightly more there too if responses are compressed, which these figures do
+not show (see "The whole suite"):
 
 | | migration alone (same build) | against stock | ported, nothing migrating, against stock |
 |---|---|---|---|
@@ -285,35 +288,50 @@ test counts only if it passed in every run of both arms compared.
 | each round alone | −4.1%, −4.5%, −3.1% | −8.0%, −8.3%, −8.0% | −4.0%, −4.0%, −5.1% |
 | `client-scope` / all other directories | −21.1% / −1.3% | −22.4% / −5.7% | −1.6% / −4.4% |
 | wall clock | −0.8% | −1.2% | −0.4% |
+| **HTTP/2, all responses compressed** | **−4.8%** (514.4 → 489.9 s, 365) | **−2.3%** (513.8 → 501.9 s, 373) | **+2.1%** (496.8 → 507.4 s, 362) |
+| each round alone | −5.7%, −4.5%, −4.5% | −2.6%, −2.4%, −1.6% | +2.8%, +1.8%, +2.6% |
+| `client-scope` / all other directories | −23.3% / −1.8% | −21.7% / +0.8% | +2.1% / +2.2% |
+| wall clock | −1.1% | +0.6% | +1.6% |
 | **HTTP/1.1** | **−3.6%** (700.2 → 674.9 s, 353) | **−1.7%** (693.5 → 681.7 s, 356) | **+1.6%** (676.9 → 688.0 s, 349) |
 | each round alone | −3.8%, −3.2%, −3.5% | −1.5%, −1.2%, −2.1% | +2.1%, +1.8%, +1.2% |
 | `client-scope` / all other directories | −17.1% / −1.4% | −19.2% / +1.2% | −2.7% / +2.4% |
 | wall clock | −0.6% | −1.3% | −0.9% |
 
 HTTP/2: `node ports/report-io.mts ports/keycloak/results/full-20mbit-h2 --cross-end=1.4`,
-measured 2026-12-22 to 24. HTTP/1.1: `results/full-20mbit-v3`, `--cross-end=2.3`, 2026-12-18
+measured 2026-12-22 to 24. Compressed: `results/full-20mbit-h2-gzip`, `--cross-end=1.4`,
+2026-12-24 and 25. HTTP/1.1: `results/full-20mbit-v3`, `--cross-end=2.3`, 2026-12-18
 and 19. One more HTTP/1.1 round on the HTTP/2 runs' code (`results/full-20mbit-h1-control`,
 `--cross-end=1.4`, 2026-12-24) reads −2.8%, −0.6% and +2.3%, so the transport makes the
 difference, not the code or the day. Wall clock counts against the migrating arm: only its
 runs seed localStorage, which delays each page start by 40–50 ms (about 0.5%, calculated).
 
-**One call makes that difference.** Every console load asks for `/admin/serverinfo`, and on
-the port it is the first crossing on the socket, about 48 KB after deflate. A socket with its
-own connection sends it in three slow-start flights: a median 277–280 ms. On the page's
-HTTP/2 connection, whose window earlier downloads have opened, it goes out in one: 138 ms.
+**One call makes that difference** between the transports. Every console load asks for
+`/admin/serverinfo`, and on the port it is the first crossing on the socket, about 48 KB
+after deflate. A socket with its own connection sends it in three slow-start flights: a
+median 277–280 ms. On the page's HTTP/2 connection, whose window earlier downloads have
+opened, it goes out in one: 138 ms.
 (Linux TCP does the same: 279 and 135 ms.) Stock's 323 KB takes 241–242 ms on both. The call
 moves the comparison with stock by 7.5–7.9 points, more than the whole difference between
 the transports. The socket also opens in 85 ms instead of 165, but that saves nothing here:
 the 413 KB message bundle downloads beside it and takes longer.
 
-**Against a stock that compresses, most of the gain would go.** Keycloak sends serverinfo
-uncompressed even to a browser that offers gzip; a reverse proxy could compress it to the
-same 48 KB. With stock's call cut to the 132 ms such a reply takes on this link, the port
-would wait about 2% less than stock over HTTP/2 (2.1–2.8%), on balance all of it in
-`client-scope`, and about 2% more with nothing migrating. Over HTTP/1.1 it would wait 4–5%
-more, and about 8% more with nothing migrating. These are estimates: no run has had such a
-proxy, and on cases with a known answer the method is off by up to 1.9%. Migration alone does
-not depend on it, since both its arms get the same reply.
+**Against a stock that compresses, most of the gain goes.** Keycloak sends serverinfo, the
+message bundle and the scripts uncompressed even to a browser that offers gzip. With a proxy
+that compresses them on every arm (`TIERLESS_GZIP=1`), stock's serverinfo takes 129 ms
+instead of 242, against 137 on the port. The port then waits 2.3% less than stock, all of it
+in `client-scope`: 276 of the 373 tests wait longer, the median test by 24 ms. With nothing
+migrating it waits 2.1% more. Migration alone saves about as much as before.
+
+Of the 10.6 s it waits more with nothing migrating, 6.0 s is the session socket opening
+while no request is in flight. The socket starts to open a median 6 ms before the page's
+first data request and is open about 65 ms before that request ends, so nothing waits for
+it. Without the openings (`report-io.mts <dir> '^open socket' --cross-end=1.4`) the port
+waits 0.9% more with nothing migrating and 3.5% less with migration.
+
+Over HTTP/1.1 nothing has been measured with compression. The estimate is 4–5% more waiting
+than stock, and about 8% more with nothing migrating. The same method put HTTP/2 at 2.1–2.8%
+less and about 2% more, which the runs above confirmed; on other known cases it was off by up
+to 1.9%.
 
 **Migration saves where calls chain.** Over HTTP/2, 19.2 of the 26.5 s it saves are in
 `client-scope`, 4.7 s in `clients` (−4.0%, 64 tests) and 1.7 s in `autentication` (−3.4%, 30
@@ -321,15 +339,17 @@ tests); the other 12 directories are each within 0.7 s of level. A resume takes 
 106 ms. The first on each gateway process takes 220–491 ms (median 290), mostly because the
 gateway loads all 73 compiled modules then: with the modules loaded at gateway start it took
 158–187 ms instead of 270–291 (3 boots each). `realm-settings/localization.spec.ts:38` always
-holds one, so it waits a median 134 ms more when migrating.
+holds one, so it waits a median 134 ms more when migrating. With compression migration saves
+24.5 s, 16.7 of it in `client-scope` and 5.1 in `clients`.
 
 **What the port costs over HTTP/2.** A small reply written behind a large one waits for it.
 When the console boots straight into a test's realm, the read of that realm is stuck behind
 the message bundle in 71% of boots with nothing migrating and 60% migrating, against 23% on
 stock, probably because the port's reply comes one gateway hop later. That adds 3.5 and 2.8 s
-per run, about 0.5%. And I/O wait does not count scripts: the port's entry script is 945 KB
-against 845 KB, and on a cold cache its first API call leaves a median 63 ms later than
-stock's.
+per run, about 0.5%. Compressing the bundle removes this: 2% of those reads take over 120 ms
+on every arm, against 80–85% on the port and 52% on stock without. And I/O wait does not
+count scripts: the port's entry script is 945 KB against 845 KB (276 and 242 KB gzipped), and
+on a cold cache, uncompressed, its first API call leaves a median 63 ms later than stock's.
 
 **Reading single tests.** A test's window is Playwright's start time plus its duration.
 For the first test of a describe whose `beforeAll` drives a page, the start time includes
@@ -337,10 +357,10 @@ the hook and the duration does not, so the window covers the hook and misses par
 test. `events/list.spec.ts:64` reads 275 ms more when migrating over HTTP/2 for that reason;
 read to the next test's start, the arms are level.
 
-Per run 368–382 tests pass over HTTP/2 and 362–384 over HTTP/1.1; 32–51 are skipped, most
-because Playwright skips the rest of a serial `describe` after a failure. The arms fail
-equally often (19.3, 19.7 and 19.3 tests per run for stock, fetch and profile over the 21
-runs), and 15 tests fail in every run they start in.
+Per run 368–382 tests pass over HTTP/2, 370–387 with compression and 362–384 over HTTP/1.1;
+32–51 are skipped, most because Playwright skips the rest of a serial `describe` after a
+failure. The arms fail equally often (18.4, 18.9 and 18.1 tests per run for stock, fetch and
+profile over the 30 runs), and 12 tests fail in every run they start in.
 
 ## Running it
 
@@ -417,14 +437,16 @@ row is gone and the test waits out its 180 s. In 200 instrumented runs that orde
 every one, and with a wait before the next row it passed 52 of 52. Repeated unmodified at
 80 ms over HTTP/2 (2026-12-24) it hung in 22 of 96 runs on stock, 31 of 81 with nothing
 migrating and 12 of 45 migrating. How long the server has been up matters most: over all
-repeats 77% of the first 4 runs after a boot hung and 23% from the 11th on. Between the arms
-the difference is not significant (p = 0.06–0.15), but a slightly higher rate on the port is
-not ruled out. At 90 ms round trip it hung every time (40 of 40).
+repeats 77% of the first 4 runs after a boot hung and 23% from the 11th on. The port probably
+makes it likelier: in the 30 whole-suite runs it hung in 10 of 20 on the ported arms and 0 of
+10 on stock, and with the repeats above the difference is significant (p = 0.013, taking runs
+as independent). The port's refresh ends about 3 ms later, which by calculation adds 5–8
+points. At 90 ms round trip it hung every time (40 of 40).
 
 **Three identity-provider tests hard-code `http://localhost:8080`**, so behind a relay, which
 gives the console another origin, they failed on every arm in every run measured before
 test patch 0006 (2026-12-24): `default-trust.spec.ts:33`, `oidc.spec.ts:36` and
-`saml-signature-defaults.spec.ts:7`. With it they pass on all three arms.
+`saml-signature-defaults.spec.ts:7`. With it all three passed in all 9 runs.
 
 `clients/advanced.spec.ts:176` fails against the STOCK bundle too, verified in isolation.
 `realm-roles/main.spec.ts:117`, `realm-settings/events.spec.ts:33` and

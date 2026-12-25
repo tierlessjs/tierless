@@ -58,7 +58,8 @@ RTT + 20 Mbit/s (`ports/keycloak/README.md`): the socket opens in a median 85 ms
 165, but a larger download runs beside the opening and outlasts it, so the page waits no
 less. The first reply, 48 KB, takes 138 ms instead of 277–280: a new connection sends it in
 three slow-start flights, the page's connection, already opened up by earlier downloads, in
-one. That puts the ported console 8.1% below stock's I/O wait instead of 1.7%. The shared
+one. That puts the ported console 8.1% below stock's I/O wait instead of 1.7%; stock sends
+that reply uncompressed, and with compression on every arm the 8.1% is 2.3%. The shared
 connection has a cost too: a small reply written behind a large one waits for it.
 
 Because it **falls back silently**, "support" means *verify it actually rode H2*: check the

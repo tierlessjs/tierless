@@ -381,7 +381,7 @@ settings panels: many small JSON, the shape grafana showed pays best.
 details in `ports/keycloak/README.md`. The slice does NOT cleanly test the request-shape
 predictor: 138 of its 159 MB is `/admin/serverinfo`, which stock Keycloak sends
 uncompressed, so most of the win is the session's deflate against uncompressed HTTP. A
-gzip-baseline arm would separate the two; it has not been run.
+gzip-baseline arm would separate the two; for bytes it has not been run.
 
 Keycloak is also the first corpus app where chain MIGRATION is measured on unmodified
 code: its client-scope loaders (three awaited admin-client calls in one component
@@ -394,8 +394,10 @@ the client-scope specs (21% and 17% less there, 1.3–1.4% in the rest).
 Against stock it waits 8.1% less over HTTP/2 and 1.7% less over HTTP/1.1. One call makes
 that difference: `/admin/serverinfo`, about 48 KB on the session, takes a median 138 ms when
 the socket shares the page's HTTP/2 connection and 277 ms on a socket with its own, against
-stock's 241. Stock sends it uncompressed (323 KB). If a proxy compressed it, the 8.1% would
-be about 2%, by an estimate that no run has tested. Details in the port README.
+stock's 241. Stock sends it uncompressed (323 KB). With a proxy that compresses responses on
+every arm, the 8.1% falls to 2.3%, all of it in the client-scope specs, and the port with
+nothing migrating waits 2.1% more than stock. Migration alone still saves 4.8%. Details in
+the port README.
 
 How a ported bundle is served by `kc.sh` rather than Vite, settled by reading the tree:
 

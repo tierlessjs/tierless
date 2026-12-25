@@ -43,5 +43,5 @@ quoting any of them.
 
 **keycloak** — 47753 baseline requests, 43717 ported.
 - Pass counts differ: baseline 418, ported 423 — the arms did not run identical work, so the byte totals are not strictly comparable.
-- 138 of the slice's 159 MB is /admin/serverinfo, which stock Keycloak sends UNCOMPRESSED; the session deflates it. So the slice mostly measures compression the stock server skips, not request shape. No gzip-baseline arm has been run.
+- 138 of the slice's 159 MB is /admin/serverinfo, which stock Keycloak sends UNCOMPRESSED; the session deflates it. So the slice mostly measures compression the stock server skips, not request shape. No gzip-baseline arm has been run for bytes.
 - Two truth pairs, with pass mismatches in opposite directions (418/423, 428/417): slice (-84.9%/-85.5%) and marginal (-54.9%/-55.8%) agree; suite total does not (-2.1%/-5.6%).
