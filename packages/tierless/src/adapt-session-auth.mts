@@ -58,6 +58,11 @@ export interface CookieSessionAuthOpts {
 
 interface Rotation { blob: string; claim: string }
 
+const rotaters = new Set<(env: unknown) => void | Promise<void>>();
+/** Take in a renewed cookie from an answer that no request here was waiting for
+ *  (read-ahead.mts). */
+export const applyRotation = async (env: unknown): Promise<void> => { for (const rotate of rotaters) await rotate(env); };
+
 export function cookieSessionAuth({ gateway, channelName = "tierless-session-auth", fetchImpl, hello, awaitClaims = false }: CookieSessionAuthOpts): { wrap(inner: Exec): Exec } {
   const f: typeof fetch = fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const base = gateway.replace(/\/$/, "");
@@ -113,6 +118,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
     if (awaitClaims) return done;
     void done;
   };
+  rotaters.add(rotateFrom);
 
   return {
     wrap: (inner) => async (req) => {

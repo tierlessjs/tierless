@@ -64,6 +64,15 @@ export interface MakeHostOpts {
 }
 export declare function ownedUnit(v: unknown): boolean;
 export declare function makeHost({ bundle, tier, exec, owns, meta, trace, coherence: coherenceIn, twins, placement, threshold, content, onPark }: MakeHostOpts): Host;
+/** The reply that carries one fetched resource's value; execOver opens it. */
+export declare function execReply(value: unknown): {
+    obj: {
+        type: "done";
+        value: unknown;
+        rawBody?: boolean;
+    };
+    bin?: Uint8Array;
+};
 export declare function execOver(peer: Peer, req: ResourceRequest, meta?: Record<string, unknown>): Promise<unknown>;
 export declare function answerWith(peer: Peer, hostFor: (id: string) => Host | Promise<Host>, field?: string): void;
 export declare function batchExec(peer: Peer): Peer;

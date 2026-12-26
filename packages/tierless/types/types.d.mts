@@ -58,6 +58,11 @@ export interface ResourceRequest {
      *  continuation state; the hello preboot, which rides a JSON message) leaves it unset
      *  and gets a parsed body. An exec that does not understand the hint may ignore it. */
     raw?: boolean;
+    /** Set on a request the page itself made, if the gateway records or reads ahead
+     *  (read-ahead.mts): the page's address when it asked, and whether the user had acted or
+     *  the page received a message since its request before. */
+    page?: string;
+    prompted?: boolean;
 }
 /** The §5 stop rule's park marker (docs/migrate-arm.md): the stack must go to `tier` —
  *  where the handle in slot `name` lives — before its next segment can run. Pump-internal;
@@ -111,12 +116,16 @@ offer?: (req: {
 }>;
 /** The RPC peer from tierless/transport (structural — anything with request/on works). */
 export interface Peer {
-    request(payload: object, bin?: Uint8Array): Promise<{
+    /** `req`: the resource request an exec frame carries, for a peer that may already have
+     *  its answer (browser.mts). */
+    request(payload: object, bin?: Uint8Array, req?: ResourceRequest): Promise<{
         obj: any;
         bin: Uint8Array | null;
     }>;
     on(type: string, handler: (payload: any, bin: Uint8Array | null) => any): void;
     close(): void;
+    /** The connection is gone. */
+    closed(): boolean;
 }
 /** A host's answer to handleStart/handleResume — mirrors the wire protocol host.mts documents. */
 export type HostReply = 

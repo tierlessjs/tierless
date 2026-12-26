@@ -114,6 +114,10 @@
       "types": "./types/trace.d.mts",
       "default": "./src/trace.mjs"
     },
+    "./read-ahead": {
+      "types": "./types/read-ahead.d.mts",
+      "default": "./src/read-ahead.mjs"
+    },
     "./adapt": {
       "types": "./types/adapt.d.mts",
       "default": "./src/adapt.mjs"

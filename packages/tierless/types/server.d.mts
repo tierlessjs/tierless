@@ -1,3 +1,4 @@
+import { type ReadRules, type RequestRecord } from "./read-ahead.mjs";
 import { WS_PATH } from "./ws-path.mjs";
 import type { Http2SecureServer } from "node:http2";
 import type { Bundle, Exec, ResourceRequest } from "./types.mjs";
@@ -61,6 +62,11 @@ export interface AttachOptions {
      *  compiled with --auto-deref/--auto-writeback excise and service §5 ops, so ordinary
      *  bundles (including a resolver's) are unaffected. false disables it entirely. */
     heap?: boolean;
+    /** Test run: report every request pages make, for learnReads (read-ahead.mts). */
+    record?: (r: RequestRecord) => void;
+    /** Make the reads that these rules say follow a page's request, and send their answers
+     *  along (read-ahead.mts). */
+    readAhead?: ReadRules;
     /** Live-connection cap. The count is PER PROCESS — every tierless endpoint in the
      *  process draws from one pool — so per-connection budgets (the §5 cache, socket
      *  buffers) have a finite process-wide ceiling. A connection beyond the cap is refused
@@ -86,10 +92,10 @@ export declare const DEFAULT_MAX_CONNECTIONS = 100;
  *  alongside the plain protocol — this reads it back without it ever touching a URL
  *  (where reverse-proxy access logs capture query strings) or the echoed protocol. */
 export declare function bearerFromUpgrade(req: IncomingMessage): string | undefined;
-export declare function attachTierless(httpServer: HttpServer, { bundle, tier, session, path: wsPath, wire, heap, maxConnections }: AttachOptions): {
+export declare function attachTierless(httpServer: HttpServer, { bundle, tier, session, path: wsPath, wire, heap, maxConnections, record, readAhead }: AttachOptions): {
     close(): void;
 };
-export declare function attachTierlessH2(h2server: Http2SecureServer, { bundle, tier, session, path: wsPath, heap, maxConnections }: AttachOptions): {
+export declare function attachTierlessH2(h2server: Http2SecureServer, { bundle, tier, session, path: wsPath, heap, maxConnections, record, readAhead }: AttachOptions): {
     close(): void;
 };
 export { h2Port, isWebSocketConnect } from "./transport-h2.mjs";

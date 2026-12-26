@@ -41,6 +41,7 @@ import {
 import { makeTier, encodeWire, decodeWire, wireHandles, writeBack, commitWrite, makeCoherentHost } from "tierless/heap";
 import { makeLruStore, makeUnboundedStore, DEFAULT_CACHE_BYTES, type Store, type MaybePromise } from "tierless/store";
 import { makeCoherence, usesHeap, type Coherence } from "tierless/coherence";
+import { recordRequests, learnReads, readAhead, type ReadRules, type RequestRecord } from "tierless/read-ahead";
 
 const bundle: Bundle = { PROGRAMS: {}, __unwind: () => false };
 const pump = makePump(bundle);
@@ -142,6 +143,9 @@ void makeUnboundedStore<number>();                                        // the
 void makeCoherentHost(hTier, hChannel, { cache: lru });                   // per-namespace policy: the cache store is injectable
 const coh: Coherence = makeCoherence("server");                           // the live-path §5 coherence (excision + deref/write-back over the socket)
 void coh.encodeOpts("sid-1"); void coh.owns("@writeback"); void coh.stats.wholeWrites; void coh.release("sid-1"); void usesHeap(bundle);
+const seen: RequestRecord[] = [];
+const learned: ReadRules = learnReads(seen, { loads: 5 });                // a test run's records -> which reads follow which
+void recordRequests(() => 1, (r) => { seen.push(r); }); readAhead(() => 1, learned, rpcPeer, (path, waited) => { path.trim(); waited?.toFixed(); }).changed();
 `);
 const ok = tsc([join("test", ".types-fixture", "ok.ts")]);
 check("a consumer exercising every main entry type-checks under --strict", ok.status === 0, (ok.stdout || "").split("\n").slice(0, 3).join(" | "));

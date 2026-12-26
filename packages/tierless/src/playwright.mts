@@ -779,16 +779,29 @@ function socketTap(record: IoRecord, upgrade: boolean, openedAt = -1): IoTap {
       }
     };
   };
+  // answers the gateway read ahead (read-ahead.mts) reach the page without a request; its
+  // reply to one says how long it had been waiting for it
+  const ahead = new Map<number, string>(), early = new Map<string, string>();   // label by number, by frame
   // a request is waited on from its first byte: one larger than the receiver's free
   // window (65,535 bytes on an h2 stream) arrives over several round trips
-  const up = side((msg, _at, began) => {
+  const up = side((msg, at, began) => {
     const h = frameHead(msg);
     if (h?.kind === "request") pending.set(h.id, [began, crossingLabel(msg)]);
+    else if (h && early.has(h.id)) {
+      const { waited } = decodeMessage(msg).obj.payload as { waited?: number };
+      if (waited) record(at - waited, at, "cross", early.get(h.id)!);
+      early.delete(h.id);
+    }
   });
   const down = side((msg, at) => {
     const h = frameHead(msg);
     if (!h) return;
     if (first) { first = false; record(opened, at, "open", "socket"); }
+    if (h.kind === "request") {
+      const p = decodeMessage(msg).obj.payload as { type: string; get: [number, string][]; n: number };
+      if (p.type === "ahead") for (const [n, path] of p.get) ahead.set(n, `exec:api.get(${path.split("?")[0]})`);
+      if (p.type === "early") { early.set(h.id, ahead.get(p.n)!); ahead.delete(p.n); }
+    }
     const sent = h.kind === "reply" ? pending.get(h.id) : undefined;
     if (sent) { pending.delete(h.id); record(sent[0], at, "cross", sent[1]); }
   });

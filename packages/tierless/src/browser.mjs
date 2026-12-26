@@ -19,6 +19,7 @@ import { methodMigrate, profileCovers, httpTraceSink } from "./trace.mjs";
 import { makePeer, wsPort, onEvent, pushExecLog } from "./transport.mjs";
 import { WS_PATH } from "./ws-path.mjs";
 import { TIERLESS_BUILD } from "./build-stamp.mjs";
+import { earlyAnswers } from "./read-ahead.mjs";
 import { httpResources, httpPins, crossHttpRequest } from "./adapt.mjs";
 const defaultUrl = () => {
     if (typeof location === "undefined")
@@ -95,7 +96,10 @@ traceUrl = globalThis.__TIERLESS_TRACE__ ?? stored("tierlessTraceUrl"), profileU
     // that doesn't send one, e.g. the actions-only demo).
     let helloResolve;
     const hello = new Promise((r) => { helloResolve = r; });
+    let early; // once the hello says the gateway records or reads ahead (read-ahead.mts)
     raw.on("hello", (payload) => {
+        if (payload?.ahead && typeof document !== "undefined")
+            early = earlyAnswers(raw, ws);
         helloResolve({ blob: payload?.blob ?? null, sealed: payload?.sealed, preboot: payload?.preboot ?? null, ...(payload?.forceBrowser?.length ? { forceBrowser: payload.forceBrowser } : {}) });
         return { obj: { type: "ok" } };
     });
@@ -145,7 +149,11 @@ traceUrl = globalThis.__TIERLESS_TRACE__ ?? stored("tierlessTraceUrl"), profileU
     // defers the whole body behind the socket reorders reads the original performed on
     // the call, e.g. a localStorage read racing test-driver writes), so runLocal starts
     // pumping immediately and only a run's first CROSSING waits here for the session.
-    const peer = { ...base, request: async (payload, bin) => { await ready; return base.request(payload, bin); } };
+    const peer = { ...base, request: async (payload, bin, req) => {
+            await ready;
+            const asked = req && early?.ask(req);
+            return (await asked?.answer) ?? base.request({ ...payload, ...asked?.from }, bin);
+        } };
     if (traceUrl) { // PROFILING run: batch records to the gateway
         const { sink, flush } = httpTraceSink(traceUrl);
         setInterval(flush, 1000);

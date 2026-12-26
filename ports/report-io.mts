@@ -85,3 +85,7 @@ if (crossEnd) console.log(`crossings and socket openings end ${crossEnd} ms late
 compare("fetch", "profile");     // migration alone: same build, one variable
 compare("baseline", "profile");  // against stock
 compare("baseline", "fetch");    // the compiled build's own cost when nothing migrates
+for (const arm of ["fetch", "profile"]) {                 // learned read-ahead (docs/read-ahead.md), with and without migration
+  compare(arm, arm + "-ahead");
+  compare("baseline", arm + "-ahead");
+}

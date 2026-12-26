@@ -773,12 +773,21 @@ function socketTap(record, upgrade, openedAt = -1) {
             }
         };
     };
+    // answers the gateway read ahead (read-ahead.mts) reach the page without a request; its
+    // reply to one says how long it had been waiting for it
+    const ahead = new Map(), early = new Map(); // label by number, by frame
     // a request is waited on from its first byte: one larger than the receiver's free
     // window (65,535 bytes on an h2 stream) arrives over several round trips
-    const up = side((msg, _at, began) => {
+    const up = side((msg, at, began) => {
         const h = frameHead(msg);
         if (h?.kind === "request")
             pending.set(h.id, [began, crossingLabel(msg)]);
+        else if (h && early.has(h.id)) {
+            const { waited } = decodeMessage(msg).obj.payload;
+            if (waited)
+                record(at - waited, at, "cross", early.get(h.id));
+            early.delete(h.id);
+        }
     });
     const down = side((msg, at) => {
         const h = frameHead(msg);
@@ -787,6 +796,16 @@ function socketTap(record, upgrade, openedAt = -1) {
         if (first) {
             first = false;
             record(opened, at, "open", "socket");
+        }
+        if (h.kind === "request") {
+            const p = decodeMessage(msg).obj.payload;
+            if (p.type === "ahead")
+                for (const [n, path] of p.get)
+                    ahead.set(n, `exec:api.get(${path.split("?")[0]})`);
+            if (p.type === "early") {
+                early.set(h.id, ahead.get(p.n));
+                ahead.delete(p.n);
+            }
         }
         const sent = h.kind === "reply" ? pending.get(h.id) : undefined;
         if (sent) {

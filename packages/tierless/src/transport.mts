@@ -261,5 +261,6 @@ export function makePeer(port: Port): Peer {
     },
     on(type: string, handler: (payload: any, bin: Uint8Array | null) => any): void { handlers.set(type, handler); },
     close(): void { port.close(); },
+    closed: () => closed,
   };
 }

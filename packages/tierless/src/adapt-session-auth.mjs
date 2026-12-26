@@ -3,6 +3,11 @@
 export const SESSION_AUTH_HEADER = "x-tierless-session-auth";
 /** The rotation annotation key on an exec envelope. Stripped here before the app sees it. */
 export const AUTH_FIELD = "__tierlessAuth";
+const rotaters = new Set();
+/** Take in a renewed cookie from an answer that no request here was waiting for
+ *  (read-ahead.mts). */
+export const applyRotation = async (env) => { for (const rotate of rotaters)
+    await rotate(env); };
 export function cookieSessionAuth({ gateway, channelName = "tierless-session-auth", fetchImpl, hello, awaitClaims = false }) {
     const f = fetchImpl ?? ((...a) => fetch(...a));
     const base = gateway.replace(/\/$/, "");
@@ -66,6 +71,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
             return done;
         void done;
     };
+    rotaters.add(rotateFrom);
     return {
         wrap: (inner) => async (req) => {
             await ready;

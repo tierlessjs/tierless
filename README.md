@@ -208,6 +208,7 @@ docs/             architecture, design spec
 
 - [`test/e2e/README.md`](./test/e2e/README.md) — the framework walkthrough (the live demo, what each piece does)
 - [Architecture](./docs/architecture.md) — layout, the pump, the wire, the heap
+- [Learned read-ahead](./docs/read-ahead.md) — chains of reads in one round trip, learned from your tests
 - [Debugging](./docs/debugging.md) — explain/--json, denials, source maps, the one rule, perf triage
 - [Production notes](./docs/production.md) — what is and isn't solved for deployment
 - [Design](./docs/design.md) — the original vision and open questions

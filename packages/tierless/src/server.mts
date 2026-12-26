@@ -22,6 +22,7 @@ import { makeHost, answerWith } from "./host.mjs";
 import { makeCoherence } from "./coherence.mjs";
 import { ContentStore, newPeerView } from "./content.mjs";
 import { makePeer, wsPort, type Peer, type Port } from "./transport.mjs";
+import { recordRequests, readAhead as readAheadBy, type ReadRules, type RequestRecord } from "./read-ahead.mjs";
 import { decodeArgs } from "./wire-binary.mjs";
 import { h2Port, isWebSocketConnect } from "./transport-h2.mjs";
 import { WS_PATH } from "./ws-path.mjs";
@@ -81,6 +82,11 @@ export interface AttachOptions {
    *  compiled with --auto-deref/--auto-writeback excise and service §5 ops, so ordinary
    *  bundles (including a resolver's) are unaffected. false disables it entirely. */
   heap?: boolean;
+  /** Test run: report every request pages make, for learnReads (read-ahead.mts). */
+  record?: (r: RequestRecord) => void;
+  /** Make the reads that these rules say follow a page's request, and send their answers
+   *  along (read-ahead.mts). */
+  readAhead?: ReadRules;
   /** Live-connection cap. The count is PER PROCESS — every tierless endpoint in the
    *  process draws from one pool — so per-connection budgets (the §5 cache, socket
    *  buffers) have a finite process-wide ceiling. A connection beyond the cap is refused
@@ -133,7 +139,7 @@ export function bearerFromUpgrade(req: IncomingMessage): string | undefined {
 // WebTransport adapter): given a Peer over whatever byte pipe and the handshake request,
 // fire the hello, wire §5 coherence, build the module-host map, and answer. The transport
 // differs only in how the Peer's Port is made — the session logic is identical.
-async function serveSessionOn(peer: Peer, req: IncomingMessage, cfg: { resolveBundle: (id: string) => Bundle | Promise<Bundle>; session: (req: IncomingMessage) => SessionSetup | Promise<SessionSetup>; heap: boolean; tier: string }): Promise<void> {
+async function serveSessionOn(peer: Peer, req: IncomingMessage, cfg: Pick<AttachOptions, "session" | "record" | "readAhead"> & { resolveBundle: (id: string) => Bundle | Promise<Bundle>; heap: boolean; tier: string }): Promise<void> {
   const setup = await cfg.session(req);
   const { entry, args = [], onDone, twins, hello, onOpen } = setup;
   // GATEWAY-SIDE phase timing (TIERLESS_WIRE_LOG): how long each crossing spends
@@ -141,15 +147,18 @@ async function serveSessionOn(peer: Peer, req: IncomingMessage, cfg: { resolveBu
   // wireLogPort (frame encode) and the browser's __tierlessWirePhases to give one
   // per-crossing timeline across both tiers — the decomposition the boot-contention
   // diagnosis needs before attributing anything (ROADMAP).
-  const exec: Exec = !wireLogFile() ? setup.exec : async (r) => {
+  const timed: Exec = !wireLogFile() ? setup.exec : async (r) => {
     const t0 = Date.now();
     try { return await setup.exec(r); }
     finally { wireLogLine({ ph: "exec", ms: Date.now() - t0, name: String((r as ResourceRequest).name), p: String(((r as ResourceRequest).args ?? [])[0] ?? "") }); }
   };
+  const recorded = cfg.record ? recordRequests(timed, cfg.record) : timed;
+  const ahead = cfg.readAhead && readAheadBy(recorded, cfg.readAhead, peer, (p, waited) => { wireLogLine({ ph: "early", p, used: waited !== undefined, waited }); });
+  const exec = ahead ? ahead.exec : recorded;
   // fold a startup round trip into the handshake: fire the hello the instant the pipe is
   // up — ALWAYS, defaulting to "no cookie authority here" so the browser's auth wrapper
   // (auth:"auto") settles at socket-open instead of its 5s no-hello safety net.
-  peer.request({ type: "hello", blob: null, sealed: false, ...hello }).catch(() => {});
+  peer.request({ type: "hello", blob: null, sealed: false, ...hello, ...(cfg.record || cfg.readAhead ? { ahead: true } : {}) }).catch(() => {});
   // server-initiated frames for this session, from here on (the browse advisory's push)
   onOpen?.({ push: (msg: object) => { peer.request(msg).catch(() => { /* a closing session simply misses it — advisory */ }); } });
   const coherence = cfg.heap ? makeCoherence(cfg.tier) : undefined;
@@ -157,7 +166,12 @@ async function serveSessionOn(peer: Peer, req: IncomingMessage, cfg: { resolveBu
   const content = { store: new ContentStore(), peer: newPeerView() };   // views by content: this connection's pair (host.mts MakeHostOpts.content)
   const hosts = new Map<string, import("./types.mjs").Host>();     // moduleId -> host (stateless; cached per connection)
   const hostFor = async (id: string) => {
-    if (!hosts.has(id)) hosts.set(id, makeHost({ bundle: await cfg.resolveBundle(id), tier: cfg.tier, exec, meta: id ? { module: id } : {}, coherence, content, twins, onPark: parkLog }));
+    if (!hosts.has(id)) {
+      const h = makeHost({ bundle: await cfg.resolveBundle(id), tier: cfg.tier, exec, meta: id ? { module: id } : {}, coherence, content, twins, onPark: parkLog });
+      // a run that came here may have written through the app's own client, unseen by exec
+      const wrote = <A extends unknown[], R>(f: (...a: A) => R | Promise<R>) => async (...a: A): Promise<R> => { try { return await f(...a); } finally { ahead?.changed(); } };
+      hosts.set(id, { ...h, handleStart: wrote(h.handleStart), handleResume: wrote(h.handleResume) });
+    }
     return hosts.get(id)!;
   };
   answerWith(peer, hostFor);                                        // browser-started sessions (actions) + bounces
@@ -216,7 +230,7 @@ const wireLogPort = (port: Port): Port => {
   };
 };
 
-export function attachTierless(httpServer: HttpServer, { bundle, tier = "server", session, path: wsPath = WS_PATH, wire, heap = true, maxConnections = DEFAULT_MAX_CONNECTIONS }: AttachOptions): { close(): void } {
+export function attachTierless(httpServer: HttpServer, { bundle, tier = "server", session, path: wsPath = WS_PATH, wire, heap = true, maxConnections = DEFAULT_MAX_CONNECTIONS, record, readAhead }: AttachOptions): { close(): void } {
   // STREAMING compression, not per-message: with context takeover the deflate window
   // persists across messages, so every exec's headers, URL prefixes, and JSON field
   // names compress against the whole session's history — cross-request redundancy that
@@ -266,7 +280,7 @@ export function attachTierless(httpServer: HttpServer, { bundle, tier = "server"
     if (ws._socket?.setNoDelay) ws._socket.setNoDelay(true);
     if (wire && ws._socket) wire.track(ws._socket);
     try {
-      await serveSessionOn(makePeer(wireLogPort(wsPort(ws))), req, { resolveBundle, session, heap, tier });
+      await serveSessionOn(makePeer(wireLogPort(wsPort(ws))), req, { resolveBundle, session, heap, tier, record, readAhead });
     } catch (e: any) {
       try { ws.close(1011, String((e && e.message) || e).slice(0, 100)); } catch { /* already gone */ }
     }
@@ -289,7 +303,7 @@ export function attachTierless(httpServer: HttpServer, { bundle, tier = "server"
 // (browsers do H2 only over ALPN `h2`) and the SAME origin as the page (so the browser reuses
 // its connection). Verify it actually rode H2, not a silent fallback: check the client's
 // `performance…nextHopProtocol === 'h2'` and/or log the stream type here.
-export function attachTierlessH2(h2server: Http2SecureServer, { bundle, tier = "server", session, path: wsPath = WS_PATH, heap = true, maxConnections = DEFAULT_MAX_CONNECTIONS }: AttachOptions): { close(): void } {
+export function attachTierlessH2(h2server: Http2SecureServer, { bundle, tier = "server", session, path: wsPath = WS_PATH, heap = true, maxConnections = DEFAULT_MAX_CONNECTIONS, record, readAhead }: AttachOptions): { close(): void } {
   const resolveBundle = typeof bundle === "function" ? bundle : () => bundle;
   const onStream = (stream: ServerHttp2Stream, headers: Record<string, unknown>): void => {
     if (!isWebSocketConnect(headers)) return;                      // an ordinary H2 request — not our ws endpoint
@@ -306,7 +320,7 @@ export function attachTierlessH2(h2server: Http2SecureServer, { bundle, tier = "
       // session() reads req.headers.origin / .cookie and req.url — the H2 pseudo/normal
       // headers carry both (origin, cookie are normal lowercase headers; :path is the url).
       const req = { headers, url: path } as unknown as IncomingMessage;
-      serveSessionOn(makePeer(h2Port(stream)), req, { resolveBundle, session, heap, tier }).catch((e) => { if (process.env.TIERLESS_DEBUG) console.error("[attachTierlessH2] session error:", e); try { stream.close(); } catch { /* gone */ } });
+      serveSessionOn(makePeer(h2Port(stream)), req, { resolveBundle, session, heap, tier, record, readAhead }).catch((e) => { if (process.env.TIERLESS_DEBUG) console.error("[attachTierlessH2] session error:", e); try { stream.close(); } catch { /* gone */ } });
     } catch { try { stream.close(); } catch { /* gone */ } }
   };
   h2server.on("stream", onStream);

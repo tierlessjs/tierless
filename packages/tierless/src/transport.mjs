@@ -265,5 +265,6 @@ export function makePeer(port) {
         },
         on(type, handler) { handlers.set(type, handler); },
         close() { port.close(); },
+        closed: () => closed,
     };
 }

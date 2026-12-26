@@ -35,6 +35,9 @@ export interface CookieSessionAuthOpts {
      *  crossings only (auth flows; data-plane crossings never rotate). */
     awaitClaims?: boolean;
 }
+/** Take in a renewed cookie from an answer that no request here was waiting for
+ *  (read-ahead.mts). */
+export declare const applyRotation: (env: unknown) => Promise<void>;
 export declare function cookieSessionAuth({ gateway, channelName, fetchImpl, hello, awaitClaims }: CookieSessionAuthOpts): {
     wrap(inner: Exec): Exec;
 };

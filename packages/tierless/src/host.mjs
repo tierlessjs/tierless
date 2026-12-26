@@ -476,7 +476,7 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
             const items = decodeArgs(bin, dopts);
             const results = await Promise.all(items.map(async ([name, rargs]) => {
                 try {
-                    return { ok: true, value: await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs }) };
+                    return { ok: true, value: await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, page: payload.page, prompted: payload.prompted }) };
                 }
                 catch (e) {
                     const r = e?.response;
@@ -496,13 +496,7 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
                 // frame's binary slot — the exec skips a parse and the encoder skips a
                 // stringify of the whole body (transport.mts RawJsonBody). Only here: the
                 // pump's own execHere makes continuation state and must get real values.
-                const value = await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, raw: true });
-                const raw = value?.body;
-                if (raw instanceof RawJsonBody) {
-                    const { body: _raw, ...rest } = value; // drop the key outright, not to undefined
-                    return { obj: { type: "done", value: rest, rawBody: true }, bin: TE.encode(raw.text) };
-                }
-                return { obj: { type: "done", value } };
+                return execReply(await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, raw: true, page: payload.page, prompted: payload.prompted }));
             }
             catch (e) {
                 const r = e?.response;
@@ -524,12 +518,20 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
     };
     return host;
 }
+/** The reply that carries one fetched resource's value; execOver opens it. */
+export function execReply(value) {
+    const raw = value?.body;
+    if (!(raw instanceof RawJsonBody))
+        return { obj: { type: "done", value } };
+    const { body: _raw, ...rest } = value; // drop the key outright, not to undefined
+    return { obj: { type: "done", value: rest, rawBody: true }, bin: TE.encode(raw.text) };
+}
 // ONE fetched crossing on a peer, as a first-class op: send (name, args), return the
 // value or throw the SHAPED error (error.response/isAxiosError intact — app code reads
 // them either way). This is exactly the exchange runLocal's fetch arm performs at a
 // park; exposed so an I/O-bottom adapter can cross the session without a machine.
 export async function execOver(peer, req, meta = {}) {
-    const { obj, bin } = await peer.request({ type: "exec", tier: req.tier, ...meta }, encodeArgs([req.name, req.args]));
+    const { obj, bin } = await peer.request({ type: "exec", tier: req.tier, ...meta }, encodeArgs([req.name, req.args]), req);
     // a body that rode the binary slot: parse it back in — ONE parse at this edge, the
     // same one the caller's data always cost when the body travelled inside the header
     if (obj.type === "done" && obj.rawBody && bin) {
@@ -623,5 +625,6 @@ export function batchExec(peer) {
         },
         on: (type, handler) => peer.on(type, handler),
         close: () => peer.close(),
+        closed: () => peer.closed(),
     };
 }

@@ -25,6 +25,7 @@
 import { configureTierless, onSessionBrowse, sessionDown, sessionExec, sessionHello } from "./browser.mjs";
 import { cookieSessionAuth } from "./adapt-session-auth.mjs";
 import { conditionalCrossings } from "./adapt-cache.mjs";
+import { wroteElsewhere } from "./read-ahead.mjs";
 import { restResources } from "./adapt.mjs";
 import { axiosAdapter, type AxiosAdapterOpts, type AxiosishConfig } from "./adapt-axios.mjs";
 import { WS_PATH } from "./ws-path.mjs";
@@ -189,7 +190,8 @@ export function autoSession({ url, gatewayPort, path = WS_PATH, storageKey = "ti
     const origin = new URL(baseUrl, location.href).origin;
     let e = byOrigin.get(origin);
     if (!e) {
-      const direct = restResources(origin, { envelopeErrors: true });
+      const fetched = restResources(origin, { envelopeErrors: true });
+      const direct: Exec = async (req) => { try { return await fetched(req); } finally { if (req.name !== "api.get") wroteElsewhere(); } };
       const crossed = withFallback(direct);
       e = crosses(origin) ? (req) => (forced(req, origin) ? direct(req) : crossed(req)) : direct;
       byOrigin.set(origin, e);

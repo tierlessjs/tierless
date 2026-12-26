@@ -19,6 +19,7 @@ import { methodMigrate, profileCovers, httpTraceSink, type Profile, type TraceSi
 import { makePeer, wsPort, onEvent, pushExecLog } from "./transport.mjs";
 import { WS_PATH } from "./ws-path.mjs";
 import { TIERLESS_BUILD } from "./build-stamp.mjs";
+import { earlyAnswers } from "./read-ahead.mjs";
 import { httpResources, httpPins, crossHttpRequest } from "./adapt.mjs";
 import type { Bundle, Exec, Host } from "./types.mjs";
 
@@ -141,7 +142,9 @@ export function connect({ url, protocols, exec, bundle, tier = "browser", heap =
   // that doesn't send one, e.g. the actions-only demo).
   let helloResolve: (h: import("./adapt-session-auth.mjs").SessionHello) => void;
   const hello: Promise<import("./adapt-session-auth.mjs").SessionHello> = new Promise((r) => { helloResolve = r; });
-  raw.on("hello", (payload: { blob?: string | null; sealed?: boolean; preboot?: Record<string, unknown> | null; forceBrowser?: string[] }) => {
+  let early: ReturnType<typeof earlyAnswers> | undefined;         // once the hello says the gateway records or reads ahead (read-ahead.mts)
+  raw.on("hello", (payload: { blob?: string | null; sealed?: boolean; preboot?: Record<string, unknown> | null; forceBrowser?: string[]; ahead?: boolean }) => {
+    if (payload?.ahead && typeof document !== "undefined") early = earlyAnswers(raw, ws);
     helloResolve({ blob: payload?.blob ?? null, sealed: payload?.sealed, preboot: payload?.preboot ?? null, ...(payload?.forceBrowser?.length ? { forceBrowser: payload.forceBrowser } : {}) });
     return { obj: { type: "ok" } };
   });
@@ -185,7 +188,11 @@ export function connect({ url, protocols, exec, bundle, tier = "browser", heap =
   // defers the whole body behind the socket reorders reads the original performed on
   // the call, e.g. a localStorage read racing test-driver writes), so runLocal starts
   // pumping immediately and only a run's first CROSSING waits here for the session.
-  const peer: typeof raw = { ...base, request: async (payload, bin) => { await ready; return base.request(payload, bin); } };
+  const peer: typeof raw = { ...base, request: async (payload, bin, req) => {
+    await ready;
+    const asked = req && early?.ask(req);
+    return (await asked?.answer) ?? base.request({ ...payload, ...asked?.from }, bin);
+  } };
 
   if (traceUrl) {                                            // PROFILING run: batch records to the gateway
     const { sink, flush } = httpTraceSink(traceUrl);

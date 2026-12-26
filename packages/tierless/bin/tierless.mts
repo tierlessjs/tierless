@@ -27,7 +27,14 @@
 //       ablations, docs/migrate-arm boot): --preboot-file loads a frozen manifest of
 //       GET paths to pre-fetch at the upgrade; --log-gets captures one (append each
 //       distinct 2xx GET path); --no-upgrade-seal suppresses the hello blob so the
-//       browser pays the HTTP reseal round trip (the pre-fix arm).
+//       browser pays the HTTP reseal round trip (the pre-fix arm). --record <f> and
+//       --read-ahead <f>: see learn.
+//
+//   tierless learn <record.jsonl> <rules.json>
+//       Learned read-ahead (docs/read-ahead.md): run your tests once against a gateway with
+//       --record, turn the record into rules here, and start the gateway with --read-ahead.
+//       It then makes the reads that follow a page's request itself and sends their answers
+//       along, a round trip saved per link of the chain.
 //
 //   tierless types <service.mjs> [out.d.ts]
 //       Emit a `declare const api` declaration from the service's registered endpoints,
@@ -44,6 +51,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import type Transform = require("../types/compiler.cjs");
+import type { ReadRules, RequestRecord } from "tierless/read-ahead";
 type FunctionReport = ReturnType<(typeof Transform)["analyze"]>["functions"][number];
 
 const require = createRequire(import.meta.url);
@@ -58,7 +66,8 @@ const usage = `usage:
   tierless build   <in.js> <out.mjs> [--bare] [--head=<file>] [--auto-deref] [--auto-writeback] [--track-writes] [--source-map] [--resource=ns:tier]
   tierless explain <file.js> [--json] [--resource=ns:tier ...]
   tierless api     <service.mjs>
-  tierless gateway --backend <url> [--port 8180] [--host 127.0.0.1] [--allow-origin o1,o2] [--cookie-authority] [--preboot /path ...] [--preboot-file <f>] [--log-gets <f>] [--no-upgrade-seal] [--wire-truth] [--machines <dist-tierless>] [--coalesce-get /path ...]
+  tierless gateway --backend <url> [--port 8180] [--host 127.0.0.1] [--allow-origin o1,o2] [--cookie-authority] [--preboot /path ...] [--preboot-file <f>] [--log-gets <f>] [--no-upgrade-seal] [--wire-truth] [--machines <dist-tierless>] [--coalesce-get /path ...] [--record <f> | --read-ahead <rules.json>]
+  tierless learn   <record.jsonl> <rules.json>
   tierless types   <service.mjs> [out.d.ts]`;
 
 const parseResources = (flags: string[]): Record<string, string> => {
@@ -396,9 +405,16 @@ if (cmd === "build") {
     }
   }
   const { httpResources, twinHttp } = machinesDir ? await import("tierless/adapt") : { httpResources: null, twinHttp: null } as never;
+  // learned read-ahead: --record writes down what a test run's pages ask for,
+  // --read-ahead serves by the rules `tierless learn` made of it
+  const recordTo = flag("--record") || process.env.TIERLESS_RECORD, rulesFile = flag("--read-ahead") || process.env.TIERLESS_READ_AHEAD;
+  if (recordTo && rulesFile) die("tierless gateway: --record writes down what pages ask for themselves; it can't be combined with --read-ahead");
+  if (recordTo) writeFileSync(recordTo, "");
   attachTierless(server, {
     bundle: (bundleFor ?? (EXEC_ONLY as never)) as never,
     wire,
+    ...(recordTo ? { record: (r: object) => { appendF(recordTo, JSON.stringify(r) + "\n"); } } : {}),
+    ...(rulesFile ? { readAhead: JSON.parse(readF(rulesFile, "utf8")) as ReadRules } : {}),
     session: async (req) => {
       // websockets don't do CORS: loopback binding alone doesn't stop a hostile page the
       // developer happens to visit from reaching the backend through this exec bridge
@@ -445,6 +461,14 @@ if (cmd === "build") {
   });
   // print the BOUND port (--port 0 lets a harness pick a free one and parse it back)
   server.listen(port, host, () => console.log(`tierless gateway ${host}:${(server.address() as { port: number }).port} -> ${backend}${authority ? " (cookie authority)" : ""}${wire ? " (wire truth)" : ""}`));
+} else if (cmd === "learn") {
+  const [record, out] = rest;
+  if (!record || !out) die(usage);
+  const { learnReads } = await import("tierless/read-ahead");
+  const records = readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as RequestRecord);
+  const rules = learnReads(records);
+  writeFileSync(out, JSON.stringify(rules, null, 1) + "\n");
+  console.log(`${records.length} requests on ${new Set(records.map((r) => r.s)).size} page loads, ${records.filter((r) => r.prompted).length} after a user action or news: ${Object.values(rules.after).flat().length} reads to make after ${Object.keys(rules.after).length} kinds of request, written to ${out}`);
 } else if (cmd === "api") {
   const [file] = rest;
   if (!file) die(usage);
