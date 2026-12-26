@@ -73,6 +73,7 @@ const cases: Case[] = [
   { file: "test/probes/latency-link.mts", needs: ["the relay's bandwidth cap is one link shared by every connection behind it"] },
   { file: "test/probes/tcp-link.mts", needs: ["with a Link the relay runs TCP as a kernel sender would; without one it is RTT-only"] },
   { file: "test/probes/report-io.mts", needs: ["the I/O wait report sums per-test medians over tests passing in every run, by directory"] },
+  { file: "test/probes/port-patches.mts", needs: ["every port recipe's patches exist and parse"] },
   { file: "test/probes/trace.mts",       needs: ["run-level sampling, a wire-borne trace flag with one cross-tier order, truncation-safe profiles with per-feature size models, and a stability-gated trajectory rule over a greedy floor"] },
   { file: "test/e2e/trio-live.mts",      needs: ["traces recorded through the real host priced fetchA's whole suffix and flipped a locally-losing hop", "the hash gate refuses stale history"] },
   { file: "test/e2e/sink-throw.mts",     needs: ["a throwing sink is contained and counted: observability never changes the observed run's outcome"] },

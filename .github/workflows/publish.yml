@@ -76,11 +76,15 @@ jobs:
             test "v$V" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != package version v$V"; exit 1; }
           fi
 
+      # the live tests drive a real browser: the pinned Playwright's own Chromium
+      - name: Install Chromium
+        run: |
+          npx playwright install --with-deps --no-shell chromium
+          echo "TIERLESS_CHROMIUM=$(node -p "require('playwright').chromium.executablePath()")" >> "$GITHUB_ENV"
+
       - name: The full CI gate (never publish what would fail CI)
         run: |
-          npm run build -w tierless
-          npm run build -w create-tierless
-          tsc -p test/e2e/app/tsconfig.json
+          npm run build
           git diff --exit-code -- packages/tierless/src packages/tierless/bin packages/tierless/types packages/create-tierless/index.mjs test/e2e/app/h.mjs test/e2e/app/components.mjs test/e2e/app/render.mjs
           npm run typecheck
           npm run lint

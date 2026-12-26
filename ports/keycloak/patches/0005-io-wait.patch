@@ -1,6 +1,6 @@
 --- a/js/apps/admin-ui/test/utils/login.ts
 +++ b/js/apps/admin-ui/test/utils/login.ts
-@@ -52,6 +52,13 @@
+@@ -52,5 +52,12 @@
      url.hash = to.pathname;
    }
  
