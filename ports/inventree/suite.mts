@@ -16,6 +16,7 @@ import { createServer } from "node:http";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { wsIoTap } from "tierless/playwright";
 import { delayProxy, type WireCounter } from "../latency-proxy.mts";
 import { httpLogProxy } from "../http-log-proxy.mts";
 import { writeSuiteConfig } from "../pw-wrapper.mts";
@@ -30,6 +31,11 @@ if (BUDGET && !TRUTH) { console.error("TIERLESS_WIRE_BUDGET composes with TIERLE
 const WORK = fileURLToPath(new URL(`../work/${VARIANT}/`, import.meta.url));
 const SRC = path.join(WORK, "src/src/frontend/");
 const OUT = path.join(WORK, `measure${TRUTH ? "-truth" : ""}${RTT ? `-rtt${RTT}` : ""}.jsonl`);
+
+// per-test I/O wait (tierless/playwright installIoWait, test patch 0002 on both arms): the
+// page's in-flight intervals, unioned per test by the measure reporter into ioWaitMs
+process.env.TIERLESS_IO_FILE = path.join(WORK, "io.txt");
+rmSync(process.env.TIERLESS_IO_FILE, { force: true });
 
 let pageUrl = "http://127.0.0.1:8000";
 const wireUrls: string[] = [];
@@ -63,7 +69,7 @@ if (TRUTH) {
 }
 if (RTT) {
   delayProxy(18000, 8000, RTT / 2).unref();
-  delayProxy(18100, 8100, RTT / 2).unref();
+  delayProxy(18100, 8100, RTT / 2, undefined, undefined, wsIoTap).unref();   // the session socket: crossings timed here
   pageUrl = "http://127.0.0.1:18000";
   process.env.TIERLESS_WS_URL = "ws://127.0.0.1:18100/__tierless";
   console.log(`RTT injection: ${RTT} ms via 18000->8000, 18100->8100`);
