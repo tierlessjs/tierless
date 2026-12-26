@@ -126,6 +126,12 @@ function allowlist(ast) {
 // handlers and refuses to silently skip a finally.
 let blocks, suspSet, AUTO_DEREF = false, AUTO_WRITEBACK = false, TRACK_WRITES = false;
 let SOURCE_MAP = false, curLine = 0, srcFile = "", fnSites = {}; // --source-map: stamp each block with its source line so a migrated frame reports file:line, not just a pc
+let CLOSURES = false; // opts.closures: compile async functions declared in component/hook bodies
+let SYNC_CLOSURES = false; // opts.syncClosures: sync closures a class method creates become shippable values
+let MODULE_CODE = true; // opts.moduleCode: module code a component closure only calls is a free reference, not a capture — true: any import; a list: imports from those sources, or the named exports of one (module-level functions always)
+let SYNC_CALLS = false; // opts.syncCalls: sync calls to values (a captured function, a method of this/a local) are pump-dispatched parks
+let SYNC_METHODS = false; // opts.syncMethods: every method of a top-level class compiles, tier calls or not (a library's machines)
+let MODULE_FNS = new Set(); // the module's top-level functions (a lowered body is an isolated file: module scope is known by name only)
 let fnSlots = {}; // §5 stop rule: per program per state, the frame slots its segment references (docs/migrate-arm.md)
 const nb = () => { const b = { lines: [], term: null }; if (SOURCE_MAP)
     b.line = curLine; blocks.push(b); return blocks.length - 1; };
@@ -139,14 +145,58 @@ function suspInfo(s) {
     const assign = t.isVariableDeclaration(s) ? s.declarations[0].id.name : null;
     const call = y.argument;
     const a = call.arguments;
-    if (call.callee.name === "D") {
+    const cn = call.callee.name;
+    const slotPath = (e) => {
+        const path = [];
+        let root = e;
+        while (t.isMemberExpression(root) && !root.computed && t.isIdentifier(root.property) && !isSlotRef(root)) {
+            path.unshift(root.property.name);
+            root = root.object;
+        }
+        return path.length && isSlotRef(root) ? { root, path } : { root: e, path: [] };
+    };
+    if (cn === "C") {
+        // C(callee, ...args) — a SYNC call of a value (rewriteSyncCalls): the pump resolves the
+        // callee where the run is (a program, a live function) or parks the call home
+        const { root, path } = slotPath(a[0]);
+        return { assign, op: `{ op: "callv", recv: ${gen(root)}, path: ${JSON.stringify(path)}, args: [${a.slice(1).map(gen).join(", ")}] }` };
+    }
+    if (cn === "DF") {
+        // DF(f, "name", ...args) — an AWAITED call of module code by name (rewriteDynAwaits):
+        // the function itself is the receiver; the pump calls it where the run is
+        return { assign, op: `{ op: "dyn", recv: ${gen(a[0])}, member: ${gen(a[1])}, fn: 1, args: [${a.slice(2).map(gen).join(", ")}] }` };
+    }
+    if (cn === "D" || cn === "DS" || cn === "DSO") {
         // D(recv, "member", ...args) — the DYNAMIC call park (docs/migrate-arm.md slice 3).
         // The machine only DESCRIBES the call; the pump dispatches it (twin instance on a
         // class-stamped handle / nested machine on a stamped stub / promise settled in
         // place), because only the pump holds PROGRAMS, isHandle, and the twin registry.
-        return { assign, op: `{ op: "dyn", recv: ${gen(a[0])}, member: ${gen(a[1])}, args: [${a.slice(2).map(gen).join(", ")}] }` };
+        // A receiver that is a static member PATH off a frame slot (F.args[0].adminClient.
+        // clientScopes — a borrowed service reached through a closure's caps) ships as the
+        // slot plus the path. The pump walks it: live all the way at home, and on a tier
+        // where the slot is a handle it can resolve the first member to a session twin
+        // instead of parking the whole segment home to evaluate it.
+        const path = [];
+        let root = a[0];
+        while (t.isMemberExpression(root) && !root.computed && t.isIdentifier(root.property) && !isSlotRef(root)) {
+            path.unshift(root.property.name);
+            root = root.object;
+        }
+        const sync = cn === "DS" ? "sync: 1, " : cn === "DSO" ? "sync: 1, opt: 1, " : ""; // a sync member call: dispatched the same way, never awaited; opt: `o.m?.()`, undefined when the member is null
+        if (path.length && isSlotRef(root)) {
+            return { assign, op: `{ op: "dyn", ${sync}recv: ${gen(root)}, path: ${JSON.stringify(path)}, member: ${gen(a[1])}, args: [${a.slice(2).map(gen).join(", ")}] }` };
+        }
+        return { assign, op: `{ op: "dyn", ${sync}recv: ${gen(a[0])}, member: ${gen(a[1])}, args: [${a.slice(2).map(gen).join(", ")}] }` };
     }
     return { assign, op: `{ op: "resource", tier: ${gen(a[0])}, name: ${gen(a[1])}, args: [${a.slice(2).map(gen).join(", ")}] }` }; // R(tier, name, ...args)
+}
+// a frame slot as lowering spells it: F.x, or F.args[i]
+function isSlotRef(n) {
+    if (!t.isMemberExpression(n) || !t.isIdentifier(n.object, { name: "F" }) || n.computed) {
+        return t.isMemberExpression(n) && n.computed && t.isNumericLiteral(n.property)
+            && t.isMemberExpression(n.object) && !n.object.computed && t.isIdentifier(n.object.object, { name: "F" }) && t.isIdentifier(n.object.property, { name: "args" });
+    }
+    return t.isIdentifier(n.property) && n.property.name !== "args" && n.property.name !== "pc";
 }
 // a statement that calls another suspendable (compiled) function -> push a sub-frame
 function callSusp(s) {
@@ -190,9 +240,11 @@ function containsSuspCall(node) {
 // which is all compileStmt knows how to lower. This is what lets ordinary code compile:
 // `return f(x)`, `out = api.get()`, `a + f(x)`, `g(f(x))`, `if (api.check())`, `while (...)`.
 const isResYield = (n) => !!n && t.isYieldExpression(n) && t.isCallExpression(n.argument) && t.isIdentifier(n.argument.callee, { name: "R" });
-const isDynYield = (n) => !!n && t.isYieldExpression(n) && t.isCallExpression(n.argument) && t.isIdentifier(n.argument.callee, { name: "D" }); // the dynamic call park (slice 3)
+const isDynYield = (n) => !!n && t.isYieldExpression(n) && t.isCallExpression(n.argument) && (t.isIdentifier(n.argument.callee, { name: "D" }) || t.isIdentifier(n.argument.callee, { name: "DF" }) || t.isIdentifier(n.argument.callee, { name: "DS" }) || t.isIdentifier(n.argument.callee, { name: "DSO" })); // the dynamic call park (slice 3); DS: its sync form; DSO: a sync optional call `o.m?.()`
+const isAsyncDynYield = (n) => isDynYield(n) && (t.isIdentifier(n.argument.callee, { name: "D" }) || t.isIdentifier(n.argument.callee, { name: "DF" }));
+const isCallvYield = (n) => !!n && t.isYieldExpression(n) && t.isCallExpression(n.argument) && t.isIdentifier(n.argument.callee, { name: "C" }); // a sync call of a VALUE (rewriteSyncCalls)
 const isSuspCallNode = (n) => !!n && t.isCallExpression(n) && t.isIdentifier(n.callee) && suspSet.has(n.callee.name);
-const isSuspExpr = (n) => isResYield(n) || isDynYield(n) || isSuspCallNode(n);
+const isSuspExpr = (n) => isResYield(n) || isDynYield(n) || isCallvYield(n) || isSuspCallNode(n);
 // Same "generic walk, untyped inner walker" shape as containsSuspCall.
 function hasSuspInside(node, exclSelf) {
     let found = false;
@@ -688,7 +740,9 @@ function compileFn(node) {
         throw new Error("bad terminator " + tm.kind);
     };
     const caseText = new Map(); // raw id -> the case's full emitted text (lines + term)
-    const cases = ids.map((id) => { const blk = blocks[id]; const lines = blk.lines.slice(); lines.push(emitTerm(blk.term)); caseText.set(id, lines.join("\n")); return `      case ${R(id)}:\n        ${lines.join("\n        ")}`; }).join("\n");
+    const caseLines = new Map(ids.map((id) => [id, [...blocks[id].lines, emitTerm(blocks[id].term)]]));
+    for (const [id, lines] of caseLines)
+        caseText.set(id, lines.join("\n"));
     if (SOURCE_MAP) {
         const sites = {};
         for (const id of ids)
@@ -730,38 +784,173 @@ function compileFn(node) {
         // keep that precision, or one excised instance would park every param-using segment.
         // A dyn park whose RECEIVER is a DIRECT slot (F.x / F.args[i]) is exempted first:
         // the pump's dispatch is handle-aware by construction (twin / machine / home), so a
-        // handle IN that slot must not trip the stop rule. A receiver that is a PATH through
-        // a slot (F.args[0].svc) stays scanned — evaluating it on a handle would misread,
-        // so the segment correctly parks home. Argument expressions always stay scanned.
+        // handle IN that slot must not trip the stop rule. A static PATH off a slot
+        // (F.args[0].svc) is emitted as the slot plus `path` (suspInfo), so it is exempt the
+        // same way: the pump walks the path and parks home itself when it meets a handle it
+        // can't resolve. Argument expressions always stay scanned.
+        const capsFn = t.isIdentifier(node.params[0], { name: "__caps" }); // a closure program: frame arg 0 is its caps
+        const selfFn = t.isIdentifier(node.params[0], { name: "__self" }); // a method program: frame arg 0 is its receiver
         const refsOf = (id) => {
             const out = new Set();
-            const text = caseText.get(id).replace(/\bop: "dyn", recv: F\.(?:args\[\d+\]|[A-Za-z_$][\w$]*)(?=,)/g, 'op: "dyn"');
-            for (const m of text.matchAll(/\bF\.([A-Za-z_$][\w$]*)(\[(\d+)\])?/g)) {
+            // a SYNC call park (callv, dyn+sync) is checked by the pump in full — receiver and
+            // arguments — since only it knows whether the callee is a program (its own refs
+            // guard what it reads) or native code (which must not receive a view): its text is
+            // not scanned here. An async dyn park's receiver is the pump's; its args are scanned.
+            // A shipped closure's generated lines are not the segment's reads either: the kept
+            // original body (off-tier, calls go to the program through the stub) and the caps
+            // builder (invoked by the codec, which excises what it reads).
+            const text = caseText.get(id).split("\n").filter((l) => !/^\s*F\._{1,2}tierless_orig_[\w$]+ = /.test(l) && !/\.__tierless_caps = \(\) => \(\{/.test(l) && !l.includes("((__tl_orig) => {")).join("\n")
+                .replace(/return \{ op: "(?:callv|dyn", sync: 1)[^\n]*\};/g, "").replace(/\b(op: "dyn", recv): F\.(?:args\[\d+\]|[A-Za-z_$][\w$]*)(?=,)/g, "$1");
+            for (const m of text.matchAll(/\bF\.([A-Za-z_$][\w$]*)(\[(\d+)\])?((?:\??\.[A-Za-z_$][\w$]*)*)/g)) {
                 if (m[1] === "pc")
                     continue;
-                out.add(m[1] === "args" && m[3] !== undefined ? `args[${m[3]}]` : m[1]);
+                // the whole args array (a rest parameter's unpack): arg 0 of a closure or method
+                // program is its caps or receiver — a view by design, checked by its own member
+                // refs — so "args+" means the elements from 1
+                const slot = m[1] === "args" && m[3] !== undefined ? `args[${m[3]}]` : m[1] === "args" && (capsFn || selfFn) ? "args+" : m[1];
+                // a plain READ records its member chain ("args[0].user.id"): a caps VIEW's
+                // primitives, nested ones too, may be read off-tier (graph.mts "views"). A write
+                // or a delete (it must land on the home object) records the whole slot. A call's
+                // receiver is the chain minus its last member — except a closure's own capture:
+                // `F.args[0].helper(x)` is the source's plain `helper(x)`, so the function value
+                // itself is the ref (a shared function stays; a borrowed one goes home).
+                const members = m[4] ? m[4].split(/\??\./).slice(1) : [];
+                const after = text.slice(m.index + m[0].length), before = text.slice(0, m.index);
+                const call = /^\s*(?:\?\.)?\(/.test(after);
+                // computed access on the chain's result (`data[lng][ns]`): consume the bracket
+                // groups; an assignment after them is a write of the object reached
+                let rest = after, brackets = 0;
+                for (;;) {
+                    const open = /^\s*(?:\?\.)?\[/.exec(rest);
+                    if (!open)
+                        break;
+                    let depth = 0, i = open[0].length - 1;
+                    for (; i < rest.length; i++) {
+                        const ch = rest[i];
+                        if (ch === "[")
+                            depth++;
+                        else if (ch === "]" && --depth === 0)
+                            break;
+                    }
+                    rest = rest.slice(i + 1);
+                    brackets++;
+                }
+                const tail = brackets ? rest : after;
+                const write = /^\s*(?:\+\+|--|(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*\/%&|^])?=(?!=))/.test(tail) || /(?:\+\+|--|\bdelete)\s*$/.test(before);
+                // a bare slot as the TARGET of a plain assignment (`F.x = …`, a local reassigned —
+                // `object = object[key]`) touches nothing: the frame's own variable changes
+                if (write && !members.length && !brackets && /^\s*=(?!=)/.test(after))
+                    continue;
+                // a WRITE through a chain (`F.o.a.b = …`, `F.o.n++`, `delete F.o.k`) needs the object
+                // written to be here — a local object, or a view, whose write rides home as a delta
+                // (runtime.mts viewDelta): "!" after the member written; through computed access
+                // "[]!" (the object reached must be complete). A bare slot updated in place
+                // (`F.n++`) reads its value.
+                const comp = brackets > 1 ? "[..]" : brackets ? "[]" : ""; // one computed level: only the object indexed matters; deeper, the objects reached are unknown
+                if (write) {
+                    out.add(brackets ? [slot, ...members].join(".") + comp + "!" : members.length ? [slot, ...members].join(".") + "!" : slot);
+                    continue;
+                }
+                // a read whose whole statement is `F.x = <this>;` only MOVES the value into a frame
+                // slot (that slot's later uses have refs of their own): "=" — or, through computed
+                // access, "[]=" / "[..]=" (runtime.mts parkHome: the object indexed must be readable
+                // by any key; through two or more levels, complete)
+                // the statement this read sits in (one per line of case text), and the read's
+                // neighbours within it
+                const ls = text.lastIndexOf("\n", m.index) + 1, le = text.indexOf("\n", m.index);
+                const line = text.slice(ls, le < 0 ? undefined : le), beforeL = line.slice(0, m.index - ls), afterL = (brackets ? rest : after).slice(0, Math.max(0, (le < 0 ? text.length : le) - (m.index + m[0].length + (after.length - tail.length))));
+                // a read that only TESTS presence or truthiness: `x == null`, `!x`, `typeof x`, or
+                // an operand of an if/while condition — a view or a member handle at the end
+                // answers like the home object (the condition opens a block, or is a lowered
+                // branch: `if (c) { F.pc = 1; } else { F.pc = 2; } break;`)
+                const cond = /^\s*(?:if|while) \(.*\) \{(?: F\.pc = \d+; \} else \{ F\.pc = \d+; \} break;)?$/.test(line) && /(?:\(|!|&&|\|\|)\s*$/.test(beforeL) && /^\s*(?:\)|&&|\|\|)/.test(afterL);
+                // …or the sole argument of a shallow pure builtin that answers the same for a view
+                // (Array.isArray: a view array is an array; Object.keys: a view has the original's own keys)
+                const pureArg = /\b(?:Array\.isArray|Object\.keys)\($/.test(before) && /^\s*\)/.test(tail);
+                // …or the sole argument of a DEEP pure builtin (JSON.stringify): exact over a
+                // COMPLETE object — plain data all the way down, no handle, no instance view whose
+                // toJSON could be missed — so it needs the "[..]" mode (runtime.mts parkHome)
+                const deepPureArg = /\bJSON\.stringify\($/.test(before) && /^\s*\)/.test(tail);
+                if (deepPureArg && !call) {
+                    out.add([slot, ...members].join(".") + "[..]");
+                    continue;
+                }
+                const test = !call && (/^\s*(?:[!=]==?)\s*(?:null|undefined|void 0)\b/.test(tail) || /(?:!|\btypeof\s*)$/.test(before) || cond || pureArg);
+                // a read whose value only MOVES into a frame slot: the whole right side of
+                // `F.x = …;`, or a bare operand of ||, &&, ?? or ?: inside it (the slot's later
+                // uses have refs of their own)
+                // …or the value a `return` hands to the caller's frame (its uses have refs there)
+                // …or the arguments of a sub-frame call: they move into the callee's frame, whose
+                // own states check what they use
+                const moveStmt = /^\s*F\.(?:args\[\d+\]|[A-Za-z_$][\w$]*) = [^;]*;$/.test(line) || /^\s*return \{ op: "return", value: [^;]*\};$/.test(line) // one statement: a park's `F.pc = n; return { op: "dyn", … }` is not a move
+                    || /^\s*F\.pc = \d+; return \{ op: "call", fn: "[^"]*", args: \[[^;]*\] \};$/.test(line);
+                const operand = moveStmt && /(?:=|value:|\|\||&&|\?\?|\?|:)\s*$/.test(beforeL) && /^\s*(?:;|\}|\|\||&&|\?\?|\?|:)/.test(afterL);
+                // …or a property/element of an object or array LITERAL built by such a statement
+                // (`return { obj: x, k }`): the literal is fresh data that moves on; no call may
+                // sit on the line (a literal passed to native code would carry the view out)
+                const literalMove = moveStmt && !/[()]/.test(line) && /(?::|\[|,)\s*$/.test(beforeL) && /^\s*(?:,|\}|\])/.test(afterL);
+                const move = !call && (test || operand || literalMove);
+                if (!members.length && !brackets) {
+                    out.add(move ? slot + "=" : slot);
+                    continue;
+                } // a direct slot: a test or move only needs it present; anything else is a whole-slot use
+                if (!members.length && !move) {
+                    out.add(slot);
+                    continue;
+                }
+                const chain = call && !(capsFn && slot === "args[0]" && members.length === 1) ? members.slice(0, -1) : members;
+                // a computed read used as a VALUE (`f(o[k])`, `o[k] + 1`): "[]" / "[..]" — the object
+                // must be complete, so whatever the key reaches is plain data (runtime.mts parkHome)
+                out.add([slot, ...chain].join(".") + (move ? comp + "=" : comp));
             }
             return out;
         };
-        const table = {};
-        for (const id of ids) {
+        const own = new Map(ids.map((id) => [id, refsOf(id)]));
+        // a CHECKPOINT branch ends the step once its condition is decided (op "check"), so the
+        // pump checks the stop rule for the side actually taken. Without it, a slot read only on
+        // a side not taken (FlowDetails: `if (!flow) throw new Error(t("notFound"))`) sends
+        // every run home. Only where the two sides' refs differ, and never inside an in-step
+        // cycle (a loop head would return to the pump every iteration).
+        const closure = (id, stop) => {
             const seen = new Set([id]), refs = new Set();
             const walk = [id];
             while (walk.length) {
                 const b = walk.pop();
-                for (const r of refsOf(b))
+                for (const r of own.get(b))
                     refs.add(r);
+                if (stop.has(b))
+                    continue; // a checkpoint returns to the pump: its sides are checked there
                 for (const s of succs(b))
                     if (!seen.has(s)) {
                         seen.add(s);
                         walk.push(s);
                     }
             }
+            return { refs, seen };
+        };
+        const none = new Set(), checks = new Set();
+        const key = (x) => [...x].sort().join(",");
+        for (const id of ids) {
+            const tm = blocks[id].term;
+            if (tm.kind !== "branch")
+                continue;
+            const a = closure(tm.then, none), b = closure(tm.else, none);
+            if (key(a.refs) !== key(b.refs) && !a.seen.has(id) && !b.seen.has(id))
+                checks.add(id);
+        }
+        for (const id of checks) {
+            const lines = caseLines.get(id);
+            lines[lines.length - 1] = lines[lines.length - 1].replace(/ break;$/, ' return { op: "check" };');
+        }
+        const table = {};
+        for (const id of ids) {
+            const refs = closure(id, checks).refs;
             if (refs.size)
                 table[R(id)] = [...refs].sort();
         }
         fnSlots[fnName] = table;
     }
+    const cases = ids.map((id) => `      case ${R(id)}:\n        ${caseLines.get(id).join("\n        ")}`).join("\n");
     // default: every reachable pc has a case, so landing here means a corrupt frame — a transform bug, or
     // a continuation mangled in transit. Hard-error at once instead of letting `while (true)` spin forever:
     // fail fast and loud rather than hang. (No valid run reaches it; this is a safety net, not control flow.)
@@ -1130,7 +1319,48 @@ function desugarBindings(fnPath) {
     desugarForEach(fnPath, fresh); // then loops (a for-of binding may itself be a pattern)
     desugarDestructuring(fnPath, fresh); // finally every pattern, incl. those the two passes above introduced
 }
+// A frame is { fn, pc, args, ret, __h, __c, __err, __t0…, <locals> }: a local with one of
+// those names would BE that field once it lowers to F.<name> (params lower to F.args[i],
+// so they can't clash) — `const args =
+// {…}` overwrote the frame's own arguments (Keycloak's group picker read F.args[0] as its
+// caps and got the query object). Rename them first, scope-aware, so nested closures that
+// read them follow. `F` itself is the frame.
+const FRAME_FIELD = (name) => name === "F" || name === "fn" || name === "pc" || name === "args" || name === "ret" || name.startsWith("__");
+function renameFrameClashes(p) {
+    const clash = new Set();
+    p.traverse({
+        VariableDeclarator(v) { if (v.getFunctionParent()?.node === p.node && t.isIdentifier(v.node.id) && FRAME_FIELD(v.node.id.name))
+            clash.add(v.node.id.name); },
+        CatchClause(c) { if (c.getFunctionParent()?.node === p.node && t.isIdentifier(c.node.param) && FRAME_FIELD(c.node.param.name))
+            clash.add(c.node.param.name); },
+    });
+    // params that desugar into LOCALS (a rest element, a destructured pattern) clash like
+    // locals: `t(...args)` would become `F.args = F.args.slice(1)`, clobbering the frame's
+    // own arguments. A plain param (defaulted or not) stays a param (F.args[i]) and must keep
+    // its name — renaming it once hid a closure's `__caps`.
+    const localsFromParam = (prm) => {
+        if (t.isRestElement(prm))
+            return t.isIdentifier(prm.argument) ? [prm.argument.name] : Object.keys(t.getBindingIdentifiers(prm.argument));
+        if (t.isAssignmentPattern(prm))
+            return t.isIdentifier(prm.left) ? [] : Object.keys(t.getBindingIdentifiers(prm.left));
+        return t.isIdentifier(prm) ? [] : Object.keys(t.getBindingIdentifiers(prm));
+    };
+    for (const prm of p.node.params)
+        for (const n of localsFromParam(prm))
+            if (FRAME_FIELD(n))
+                clash.add(n);
+    if (!clash.size)
+        return;
+    const scopes = new Set([p.scope]);
+    p.traverse({ Scopable(sp) { if (sp.getFunctionParent()?.node === p.node || sp.node === p.node)
+            scopes.add(sp.scope); } });
+    for (const sc of scopes)
+        for (const name of clash)
+            if (Object.prototype.hasOwnProperty.call(sc.bindings, name))
+                sc.rename(name, sc.generateUid(name.replace(/^_+/, "") || "v"));
+}
 function lower(p) {
+    renameFrameClashes(p); // before anything lowers a name to F.<name>
     desugarBindings(p); // for-of/for-in, destructuring, non-simple params -> simple forms
     // AUTO_WRITEBACK forces AUTO_DEREF (a write through a handle must first materialize it), so whenever
     // insertWriteBacks runs, insertDerefGuards just ran on the same p — reuse its remotable-locals scan
@@ -1143,10 +1373,14 @@ function lower(p) {
     normalize(p); // hoist suspensions out of expression positions first
     const node = p.node;
     const params = node.params.map((x) => x.name); // desugarParams already reduced these to plain identifiers
+    // frame locals are THIS function's own declarations. A nested closure's local is plain
+    // JS that never suspends — it stays a real `const`; collecting it here (or rewriting its
+    // declaration below) would split it across the frame (`F.reader = …` written, bare
+    // `reader` read) and clobber any same-named frame slot.
     const locals = new Set();
-    p.traverse({ VariableDeclarator(v) { if (t.isIdentifier(v.node.id))
+    p.traverse({ VariableDeclarator(v) { if (v.getFunctionParent()?.node === node && t.isIdentifier(v.node.id))
             locals.add(v.node.id.name); } });
-    p.traverse({ CatchClause(c) { if (c.node.param && t.isIdentifier(c.node.param))
+    p.traverse({ CatchClause(c) { if (c.getFunctionParent()?.node === node && c.node.param && t.isIdentifier(c.node.param))
             locals.add(c.node.param.name); } });
     p.traverse({ CallExpression(cp) {
             const c = cp.node.callee;
@@ -1163,7 +1397,15 @@ function lower(p) {
             if (name === "F" || !(params.includes(name) || locals.has(name)))
                 return;
             const par = ip.parent;
-            if (t.isMemberExpression(par) && par.property === ip.node && !par.computed)
+            // Property position excludes the rewrite for BOTH member forms. The optional form
+            // (`e?.response` with a local `response`) was briefly REFUSED here: its first-ever
+            // compilation broke vikunja's auth boot, and the compiled program was suspected.
+            // Root cause landed elsewhere — the chain MIGRATED to a session twin whose
+            // makeTwins() had token: null (the gateway never plumbed the upgrade bearer), so
+            // getToken() returned null on the twin and refreshUserInfo silently early-returned.
+            // The shape itself compiles correctly (compiled-vs-oracle probes, fetch and shapes
+            // alike); the twin-auth plumb is the fix (bin/tierless.mts bearerFromUpgrade).
+            if ((t.isMemberExpression(par) || t.isOptionalMemberExpression(par)) && par.property === ip.node && !par.computed)
                 return;
             if (t.isObjectProperty(par) && par.key === ip.node && !par.computed)
                 return;
@@ -1188,6 +1430,8 @@ function lower(p) {
             ip.skip();
         } });
     p.traverse({ VariableDeclaration(v) {
+            if (v.getFunctionParent()?.node !== node)
+                return; // a nested closure's declaration stays a real const/let
             if (isSusp(v.node) || callSusp(v.node))
                 return; // leave suspensions for compileStmt
             if (t.isForStatement(v.parent) && v.parent.init === v.node)
@@ -1335,11 +1579,16 @@ function compileClassMethods(ast, progs, meta, rest) {
                 progs.push(prog);
                 meta.programs.push(progName);
                 meta.methods.push({ class: clsName, method: mName, program: progName });
-                // keep the original under a mangled name; the visible method becomes the stub
-                cls.body.body.push(t.classMethod("method", t.identifier("__tierless_orig_" + mName), m.params, m.body, false, false, false, m.async));
-                m.params = []; // stub reads `arguments`; original params would re-evaluate defaults
-                m.body = t.blockStatement([t.returnStatement(t.conditionalExpression(t.binaryExpression("===", t.unaryExpression("typeof", t.identifier("__TIERLESS_METHOD__")), t.stringLiteral("function")), t.callExpression(t.identifier("__TIERLESS_METHOD__"), [t.stringLiteral(progName), t.thisExpression(),
-                        t.callExpression(t.memberExpression(t.identifier("Array"), t.identifier("from")), [t.identifier("arguments")])]), t.callExpression(t.memberExpression(t.thisExpression(), t.identifier("__tierless_orig_" + mName)), [t.spreadElement(t.identifier("arguments"))])))]);
+                // keep the original under a mangled name; the visible method becomes the stub.
+                // A SYNC method (syncMethods) keeps its body: the routing stub returns a promise,
+                // which a sync caller can't take — its machine runs when a compiled caller's
+                // pump-dispatched call reaches it (by the program stamp below, or by class on a view)
+                if (m.async) {
+                    cls.body.body.push(t.classMethod("method", t.identifier("__tierless_orig_" + mName), m.params, m.body, false, false, false, m.async));
+                    m.params = []; // stub reads `arguments`; original params would re-evaluate defaults
+                    m.body = t.blockStatement([t.returnStatement(t.conditionalExpression(t.binaryExpression("===", t.unaryExpression("typeof", t.identifier("__TIERLESS_METHOD__")), t.stringLiteral("function")), t.callExpression(t.identifier("__TIERLESS_METHOD__"), [t.stringLiteral(progName), t.thisExpression(),
+                            t.callExpression(t.memberExpression(t.identifier("Array"), t.identifier("from")), [t.identifier("arguments")])]), t.callExpression(t.memberExpression(t.thisExpression(), t.identifier("__tierless_orig_" + mName)), [t.spreadElement(t.identifier("arguments"))])))]);
+                }
                 // stamp the stub with its program name: a compiled CALLER's dynamic park reads it
                 // to push this method as a nested machine instead of awaiting an opaque promise
                 stubProps.push(t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.memberExpression(t.memberExpression(t.identifier(clsName), t.identifier("prototype")), t.identifier(mName)), t.identifier("__tierless_program")), t.stringLiteral(progName))));
@@ -1357,6 +1606,252 @@ function compileClassMethods(ast, progs, meta, rest) {
     }
     rest.push(...stubProps); // `kept` is generated from rest — program-body pushes would never emit
 }
+// The `syncClosures` option. A library's factory method hands the app a closure over the
+// instance (i18next's getFixedT returns `t`, closing over `this`, a key prefix and
+// itself); a component captures `t`, and a migrated chain that calls it had to go home,
+// because a native closure's environment can't be read. Compiled, the closure is a
+// program plus explicit caps — the same shape a migrated method's stack has — so the
+// codec can ship it (graph.mts "fn") and the far tier runs its own copy of the program.
+// What makes the caps real over there is the SAME per-value rule as any migrated value:
+// the instance ships whole when under the codec's threshold, else as a handle, and the
+// stop rule (runtime.mts findHandle) sends the calling segment home in that case.
+//
+// Scope: `const NAME = <sync arrow|function>` statements directly in a class method's
+// body. Captures are the method's bindings and module bindings the closure reads (a
+// write to one can't be carried: the closure stays native); `this` captures as `__self`.
+// Pass state shared by the two closure passes below (reset per compile)
+let madeByPass = new WeakSet(); // function nodes the passes emit: never targets themselves
+let takenNames = new Set();
+const uniqName = (base) => { let n = base, i = 2; while (takenNames.has(n))
+    n = base + "_" + i++; takenNames.add(n); return n; };
+// every sync closure in a function body, INNERMOST FIRST (an outer closure's program then
+// carries the inner one's stub), each replaced by its stub: a `const NAME = fn` keeps the
+// statement form (the closure may name itself); any other position becomes an expression
+// — (orig => stub)(fn). `selfOk`: an arrow's `this` here is an instance
+function convertClosuresIn(body, owner, selfOk, report, progs, meta) {
+    const made = madeByPass;
+    const targets = [];
+    body.traverse({ "ArrowFunctionExpression|FunctionExpression"(fp) { if (!made.has(fp.node))
+            targets.push(fp); } });
+    let anon = 0;
+    for (const fp of targets.reverse()) { // pre-order reversed: a nested closure precedes the one that holds it
+        const fn = fp.node;
+        if (fn.async || fn.generator)
+            continue;
+        if (fp.parentPath.isCallExpression() && fp.parentPath.node.callee === fn)
+            continue; // an IIFE
+        const decl = fp.parentPath.isVariableDeclarator() && t.isIdentifier(fp.parentPath.node.id) ? fp.parentPath : null;
+        const name = decl ? decl.node.id.name : fp.parentPath.isObjectProperty() && t.isIdentifier(fp.parentPath.node.key) ? fp.parentPath.node.key.name : "fn" + anon++;
+        // `this` is the instance only through arrows all the way up to the method body
+        let thisOk = selfOk;
+        for (let a = fp.parentPath; a && a !== body; a = a.parentPath)
+            if (a.isFunction() && !a.isArrowFunctionExpression()) {
+                thisOk = false;
+                break;
+            }
+        const progName = uniqName(`${owner}$${name}`);
+        try {
+            const captures = lowerSyncClosure(fp, thisOk, progName, report(name), progs, meta);
+            const capsLit = t.objectExpression([
+                ...(captures.self ? [t.objectProperty(t.identifier("__self"), t.thisExpression())] : []),
+                ...captures.names.map((n) => t.objectProperty(t.identifier(n), t.identifier(n), false, true)),
+            ]);
+            const builder = t.arrowFunctionExpression([], capsLit);
+            made.add(builder);
+            if (decl) {
+                const sp = decl.parentPath;
+                const origName = "__tierless_orig_" + name;
+                sp.insertBefore(t.variableDeclaration("const", [t.variableDeclarator(t.identifier(origName), fn)]));
+                const stub = t.arrowFunctionExpression([t.restElement(t.identifier("__tl_args"))], t.callExpression(t.identifier(origName), [t.spreadElement(t.identifier("__tl_args"))]));
+                made.add(stub);
+                decl.node.init = stub;
+                sp.insertAfter([
+                    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(name), t.identifier("__tierless_caps")), builder)),
+                    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(name), t.identifier("__tierless_sync")), t.booleanLiteral(true))),
+                    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(name), t.identifier("__tierless_program")), t.stringLiteral(progName))),
+                ]);
+            }
+            else {
+                const stub = t.arrowFunctionExpression([t.restElement(t.identifier("__tl_args"))], t.callExpression(t.identifier("__tl_orig"), [t.spreadElement(t.identifier("__tl_args"))]));
+                made.add(stub);
+                const wrap = t.arrowFunctionExpression([t.identifier("__tl_orig")], t.blockStatement([
+                    t.variableDeclaration("const", [t.variableDeclarator(t.identifier("__tl_stub"), stub)]),
+                    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier("__tl_stub"), t.identifier("__tierless_caps")), builder)),
+                    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier("__tl_stub"), t.identifier("__tierless_sync")), t.booleanLiteral(true))),
+                    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier("__tl_stub"), t.identifier("__tierless_program")), t.stringLiteral(progName))),
+                    t.returnStatement(t.identifier("__tl_stub")),
+                ]));
+                made.add(wrap);
+                fp.replaceWith(t.callExpression(wrap, [fn]));
+            }
+            meta.methods.push({ class: owner.split("$")[0], method: owner.split("$").slice(1).concat(name).join("."), program: progName });
+        }
+        catch (e) {
+            meta.methods.push({ class: owner.split("$")[0], method: owner.split("$").slice(1).concat(name).join("."), program: null, error: e.message.split("\n")[0] });
+        }
+    }
+}
+// the top-level functions of the module: [path, name]
+function moduleFunctions(ast) {
+    const out = [];
+    traverse(ast, { Function(fp) {
+            const top = fp.isFunctionDeclaration() ? fp.parentPath : fp.parentPath.isVariableDeclarator() ? fp.parentPath.parentPath?.parentPath : null;
+            const exported = top && top.isExportNamedDeclaration() ? top.parentPath : top;
+            if (!top || !exported?.isProgram())
+                return;
+            const fname = fp.isFunctionDeclaration() ? fp.node.id?.name : t.isIdentifier(fp.parentPath.node.id) ? fp.parentPath.node.id.name : undefined;
+            if (fname && !madeByPass.has(fp.node))
+                out.push([fp, fname]);
+            fp.skip();
+        } });
+    return out;
+}
+/** PASS 1 (before class methods compile, so their programs carry the stubs): the sync
+ *  closures in every class method, constructor and module-level function become
+ *  shippable stubs — in the kept code and, cloned from it, in the programs. */
+function convertClosures(ast, progs, meta) {
+    madeByPass = new WeakSet();
+    takenNames = new Set(meta.programs);
+    traverse(ast, { ClassDeclaration(cp) {
+            const topLevel = cp.parentPath.isExportNamedDeclaration() ? !!cp.parentPath.parentPath?.isProgram() : cp.parentPath.isProgram();
+            if (!cp.node.id || !topLevel)
+                return;
+            const clsName = cp.node.id.name;
+            for (const mp of cp.get("body.body")) {
+                if (!mp.isClassMethod() || !(mp.node.kind === "method" || mp.node.kind === "constructor") || mp.node.static || mp.node.computed || !t.isIdentifier(mp.node.key))
+                    continue;
+                const mName = mp.node.key.name;
+                if (SYNC_CALLS)
+                    inlineArrayCallbacks(mp); // loops first: an inline callback is the function's own code, not a closure
+                convertClosuresIn(mp.get("body"), `${clsName}$${mName}`, true, (n) => `${clsName}.${mName}.${n}`, progs, meta);
+            }
+        } });
+    for (const [fp, fname] of moduleFunctions(ast)) {
+        if (SYNC_CALLS)
+            inlineArrayCallbacks(fp);
+        const body = fp.get("body");
+        if (body.isBlockStatement() || body.isExpression())
+            convertClosuresIn(body, fname, false, (n) => `${fname}.${n}`, progs, meta);
+    }
+}
+/** PASS 2 (after): every top-level class gets a tier-independent identity (shareClass:
+ *  a compiled class its bare name, any other module hash + name), and under syncMethods
+ *  each module-level function becomes a program too, stamped on the function. */
+function convertSyncClosures(ast, progs, meta, rest) {
+    const moduleHash = fnv1a(gen(ast.program));
+    const compiledClasses = new Set(meta.methods.filter((m) => m.program && !m.method.includes(".")).map((m) => m.class)); // classes with compiled METHODS (a closure's entry is "method.closure")
+    const stamps = [];
+    traverse(ast, { ClassDeclaration(cp) {
+            const topLevel = cp.parentPath.isExportNamedDeclaration() ? !!cp.parentPath.parentPath?.isProgram() : cp.parentPath.isProgram();
+            if (!cp.node.id || !topLevel)
+                return;
+            const clsName = cp.node.id.name;
+            const clsId = compiledClasses.has(clsName) ? clsName : `${moduleHash}:${clsName}`;
+            stamps.push(t.expressionStatement(t.callExpression(t.identifier("__tlShareClass"), [t.stringLiteral(clsId), t.identifier(clsName)])));
+        } });
+    if (SYNC_METHODS)
+        for (const [fp, fname] of moduleFunctions(ast)) {
+            if (fp.node.async || fp.node.generator || !(fp.isFunctionDeclaration() || fp.isArrowFunctionExpression() || fp.isFunctionExpression()))
+                continue;
+            if (meta.methods.some((m) => m.class === "fn:" + fname))
+                continue; // a component: compileComponentFunctions owns it
+            const progName = uniqName(fname);
+            try {
+                const captures = lowerSyncClosure(fp, false, progName, fname, progs, meta);
+                const builder = t.arrowFunctionExpression([], t.objectExpression(captures.names.map((n) => t.objectProperty(t.identifier(n), t.identifier(n), false, true))));
+                madeByPass.add(builder);
+                stamps.push(t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(fname), t.identifier("__tierless_caps")), builder)), t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(fname), t.identifier("__tierless_sync")), t.booleanLiteral(true))), t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(fname), t.identifier("__tierless_program")), t.stringLiteral(progName))));
+                meta.methods.push({ class: "(module)", method: fname, program: progName });
+            }
+            catch (e) {
+                meta.methods.push({ class: "(module)", method: fname, program: null, error: e.message.split("\n")[0] });
+            }
+        }
+    if (!stamps.length)
+        return;
+    rest.unshift(t.importDeclaration([t.importSpecifier(t.identifier("__tlShareClass"), t.identifier("shareClass"))], t.stringLiteral("tierless/graph")));
+    rest.push(...stamps);
+}
+// One sync closure -> program `prog(__caps, ...params)`: captured names read through
+// __caps, `this` (the method's, through arrows) through __caps.__self. Returns what the
+// kept stub must put in the caps literal.
+function lowerSyncClosure(fnPath, selfOk, progName, label, progs, meta) {
+    const fn = fnPath.node;
+    const names = [];
+    const seen = new Set();
+    const within = (p, anc) => p === anc || !!p.findParent((q) => q === anc);
+    fnPath.traverse({ ReferencedIdentifier(ip) {
+            const name = ip.node.name;
+            if (name === "arguments")
+                throw new Error(`tierless: ${label} reads \`arguments\` — the closure stays native`);
+            if (seen.has(name))
+                return;
+            const b = ip.scope.getBinding(name);
+            if (!b || within(b.scope.path, fnPath))
+                return; // its own local, or a true global
+            // module-level CODE (a function or class declared or imported at module scope) is the
+            // same on every tier that loads this module, where the program also lives: a free
+            // reference, not a capture. Module-level DATA is captured like a method's local.
+            if (b.scope.path.isProgram() && (b.kind === "hoisted" || b.kind === "module" || b.path.isClassDeclaration()
+                || (b.kind === "const" && b.path.isVariableDeclarator() && (t.isFunction(b.path.node.init) || t.isClass(b.path.node.init)))))
+                return;
+            seen.add(name);
+            names.push(name);
+            for (const v of b.constantViolations)
+                if (within(v, fnPath))
+                    throw new Error(`tierless: ${label} assigns to captured binding '${name}' — a caps snapshot can't carry the write; the closure stays native`);
+        } });
+    let self = false;
+    fnPath.traverse({ ThisExpression(tp) {
+            let f = tp.getFunctionParent();
+            while (f && f.isArrowFunctionExpression() && f.node !== fn)
+                f = f.getFunctionParent();
+            if (f && f.node === fn && t.isArrowFunctionExpression(fn))
+                self = true; // an arrow's this is the method's
+            else if (f && f.node === fn)
+                throw new Error(`tierless: ${label} is a function expression using its own \`this\` — the closure stays native`);
+        } });
+    if (self && !selfOk)
+        throw new Error(`tierless: ${label} captures \`this\` outside an instance method — the closure stays native`);
+    const body = t.isBlockStatement(fn.body) ? t.cloneNode(fn.body, true) : t.blockStatement([t.returnStatement(t.cloneNode(fn.body, true))]);
+    const fnNode = t.functionDeclaration(t.identifier(progName), [t.identifier("__caps"), ...fn.params.map((x) => t.cloneNode(x, true))], body);
+    const file = t.file(t.program([fnNode]));
+    const capSet = new Set(names);
+    traverse(file, { ReferencedIdentifier(ip) {
+            if (!capSet.has(ip.node.name) || ip.scope.getBinding(ip.node.name))
+                return; // bound in the copy = shadowed
+            ip.replaceWith(t.memberExpression(t.identifier("__caps"), t.identifier(ip.node.name)));
+        } });
+    traverse(file, { ThisExpression(tp) {
+            let f = tp.getFunctionParent();
+            while (f && f.isArrowFunctionExpression())
+                f = f.getFunctionParent();
+            if (f && f.node === fnNode)
+                tp.replaceWith(t.memberExpression(t.identifier("__caps"), t.identifier("__self")));
+        } });
+    allowlist(file);
+    rewriteDynAwaits(file, fnNode);
+    if (SYNC_CALLS) {
+        traverse(file, { FunctionDeclaration(fp) { if (fp.node === fnNode) {
+                inlineArrayCallbacks(fp);
+                fp.stop();
+            } } });
+        rewriteSyncCalls(file, fnNode);
+    } // sync calls of values -> pump-dispatched parks
+    traverse(file, { AwaitExpression(ap) {
+            if (ap.getFunctionParent()?.node !== fnNode)
+                return;
+            throw new Error(`tierless: ${label} awaits (line ${ap.node.loc?.start.line ?? "?"}) — a sync closure can't; the closure stays native`);
+        } });
+    let mpath = null;
+    traverse(file, { FunctionDeclaration(p) { if (p.node.id?.name === progName) {
+            mpath = p;
+            p.stop();
+        } } });
+    progs.push(lower(mpath));
+    meta.programs.push(progName);
+    return { names, self };
+}
 // Residual awaits of MEMBER CALLS become dynamic call parks (docs/migrate-arm.md
 // slice 3): `await x.m(a)` -> `yield D(x, "m", a)` — resolved at RUNTIME by the pump.
 // Shared by the method and store-function lowerings; awaits that survive it reject.
@@ -1364,11 +1859,19 @@ function compileClassMethods(ast, progs, meta, rest) {
 // enclosing function, arrows included) — an await inside a nested function is that
 // closure's own suspension: it stays plain JS, runs wherever its segment runs, and any
 // escaping promise is ownedUnit, so the §5 stop rule fences it.
-function rewriteDynAwaits(file, fnNode) {
+function rewriteDynAwaits(file, fnNode, freeFns) {
     traverse(file, { AwaitExpression(ap) {
             if (ap.getFunctionParent()?.node !== fnNode)
                 return;
             const arg = ap.node.argument;
+            // `await f(a)` where f is MODULE CODE the closure calls by name (lowerCapsUnit): the
+            // call itself parks — the pump calls this tier's f where the run is
+            if (t.isCallExpression(arg) && t.isIdentifier(arg.callee) && freeFns?.has(arg.callee.name) && !ap.scope.getBinding(arg.callee.name) && !arg.arguments.some((x) => t.isSpreadElement(x))) {
+                const y = t.yieldExpression(t.callExpression(t.identifier("DF"), [arg.callee, t.stringLiteral(arg.callee.name), ...arg.arguments]));
+                y.loc = ap.node.loc;
+                ap.replaceWith(y);
+                return;
+            }
             if (t.isCallExpression(arg) && t.isMemberExpression(arg.callee) && !arg.callee.computed && t.isIdentifier(arg.callee.property) && !arg.arguments.some((x) => t.isSpreadElement(x))) {
                 const y = t.yieldExpression(t.callExpression(t.identifier("D"), [arg.callee.object, t.stringLiteral(arg.callee.property.name), ...arg.arguments]));
                 y.loc = ap.node.loc;
@@ -1376,14 +1879,699 @@ function rewriteDynAwaits(file, fnNode) {
             }
         } });
 }
-// ---- Pinia-style setup-store functions as PROGRAMS (docs/migrate-arm.md slice 3) --------
-// The other unit real apps write: `defineStore(key, () => { ... async function f() {...}
-// ... })`. Each async function DECLARED in the setup body whose awaits reach tier calls
-// (directly or through awaited member calls) compiles into a PROGRAM named key$f, with
-// its free setup-scope bindings (refs, service instances, sibling stores) rewritten to
-// `__caps.<name>` — frame arg 0, built AT CALL TIME from the live closure, excised whole
-// under §5 like a method's __self. The kept function becomes the same routing stub the
-// class path uses, falling back to the untouched original. Per-function and graceful.
+// ---- tracked binds (opts.syncClosures) --------------------------------------------------
+// `x.bind(self, …)` anywhere in the module becomes bindTracked(x, self, [...]) (graph.mts):
+// A local that a NESTED function assigns (`let found; keys.forEach(k => { found = … })`)
+// can't ride a caps snapshot: a stub's caps copies the value at creation. BOX it — `let
+// found = { v: undefined }`, every read `found.v`, every write `found.v = …` — so the
+// closure captures the box (one object, shared with the frame through the graph) and
+// its writes land where the function reads them. Only a simple `let` declarator written
+// by plain assignments, updates or for-of/in heads qualifies; anything else keeps the
+// closure native (lowerSyncClosure's check).
+function boxCapturedWrites(ast) {
+    traverse(ast, { Function(fp) {
+            const scopes = new Set([fp.scope]);
+            fp.traverse({ Scopable(sp) { if (sp.getFunctionParent()?.node === fp.node)
+                    scopes.add(sp.scope); } });
+            for (const sc of scopes)
+                for (const name of Object.keys(sc.bindings)) {
+                    const b = sc.bindings[name];
+                    if (b.kind !== "let" || !b.path.isVariableDeclarator() || !t.isIdentifier(b.path.node.id))
+                        continue;
+                    if (!b.constantViolations.some((v) => v.getFunctionParent()?.node !== fp.node))
+                        continue;
+                    const plain = (v) => (v.isAssignmentExpression() && t.isIdentifier(v.node.left, { name })) || (v.isUpdateExpression() && t.isIdentifier(v.node.argument, { name })) || ((v.isForOfStatement() || v.isForInStatement()) && t.isIdentifier(v.node.left, { name }));
+                    if (!b.constantViolations.every(plain))
+                        continue;
+                    const box = () => t.memberExpression(t.identifier(name), t.identifier("v"));
+                    const decl = b.path.node;
+                    decl.init = t.objectExpression([t.objectProperty(t.identifier("v"), decl.init ?? t.identifier("undefined"))]);
+                    const refs = [];
+                    for (const ref of b.referencePaths) {
+                        if (ref.parentPath?.isObjectProperty() && ref.parentPath.node.shorthand && ref.parentPath.node.value === ref.node)
+                            ref.parentPath.node.shorthand = false;
+                        ref.replaceWith(box());
+                        refs.push(ref.get("object"));
+                    }
+                    for (const v of b.constantViolations) {
+                        if (v.isAssignmentExpression()) {
+                            v.node.left = box();
+                            refs.push(v.get("left.object"));
+                        }
+                        else if (v.isUpdateExpression()) {
+                            v.node.argument = box();
+                            refs.push(v.get("argument.object"));
+                        }
+                        else if (v.isForOfStatement() || v.isForInStatement()) {
+                            v.node.left = box();
+                            refs.push(v.get("left.object"));
+                        }
+                    }
+                    // the binding is a constant now (the box never changes); its references are the boxes' objects
+                    b.referencePaths = refs;
+                    b.constantViolations = [];
+                    b.constant = true;
+                }
+        } });
+}
+// a bound method of a shared class then ships as the method by name plus its receiver
+// and args, and runs off-tier as the class's program over the receiver's view — the
+// i18next idiom (bindMemberFunctions) made shippable without guessing from names.
+function rewriteBinds(ast, rest) {
+    let n = 0;
+    traverse(ast, { CallExpression(cp) {
+            const c = cp.node.callee;
+            if (!t.isMemberExpression(c) || c.computed || !t.isIdentifier(c.property, { name: "bind" }) || !cp.node.arguments.length || cp.node.arguments.some((a) => t.isSpreadElement(a)))
+                return;
+            if (t.isSuper(c.object))
+                return;
+            const [self, ...args] = cp.node.arguments;
+            cp.replaceWith(t.callExpression(t.identifier("__tlBind"), [c.object, self, t.arrayExpression(args)]));
+            n++;
+        } });
+    if (n)
+        rest.unshift(t.importDeclaration([t.importSpecifier(t.identifier("__tlBind"), t.identifier("bindTracked"))], t.stringLiteral("tierless/graph")));
+}
+// ---- inline array callbacks as loops (opts.syncCalls) -----------------------------------
+// `xs.forEach(x => …)`, map, filter, some, every, find, findIndex, reduce with an INLINE
+// callback: the callback's body runs natively inside the segment, so a `this.m()` in it
+// can't park and sends the whole receiver home. Lowered into a loop over the array (the
+// body becomes the function's own code, under the stop rule and the sync-call rewrite),
+// guarded by Array.isArray — any other receiver (a Map, a NodeList) keeps the native call.
+// Only at statement level, as `const v = …`, `v = …` or `return …`; a callback using its
+// own `this`/`arguments`, async, or with a thisArg stays native.
+let cbCounter = 0;
+function inlineArrayCallbacks(fnPath) {
+    const fnNode = fnPath.node;
+    const METHODS = new Set(["forEach", "map", "filter", "some", "every", "find", "findIndex", "reduce"]);
+    const fresh = () => "__cb" + cbCounter++;
+    const nativeKept = new WeakSet(); // the fallback calls this pass emits: not candidates again
+    for (let guard = 0; guard < 10000; guard++) {
+        let acted = false;
+        fnPath.traverse({ CallExpression(cp) {
+                if (acted || cp.getFunctionParent()?.node !== fnNode || nativeKept.has(cp.node))
+                    return;
+                const c = cp.node.callee;
+                if (!t.isMemberExpression(c) || c.computed || !t.isIdentifier(c.property) || !METHODS.has(c.property.name))
+                    return;
+                const method = c.property.name, args = cp.node.arguments;
+                const cb = args[0];
+                if (!cb || !(t.isArrowFunctionExpression(cb) || t.isFunctionExpression(cb)) || cb.async || cb.generator)
+                    return;
+                if (args.length !== (method === "reduce" ? 2 : 1))
+                    return;
+                if (cb.params.length > (method === "reduce" ? 3 : 2) || cb.params.some((q) => !(t.isIdentifier(q) || t.isArrayPattern(q) || t.isObjectPattern(q))))
+                    return;
+                const cbPath = cp.get("arguments.0");
+                let bad = false;
+                cbPath.traverse({
+                    ThisExpression(tp) { if (t.isFunctionExpression(cb)) {
+                        let f = tp.getFunctionParent();
+                        while (f && f.isArrowFunctionExpression())
+                            f = f.getFunctionParent();
+                        if (f?.node === cb)
+                            bad = true;
+                    } },
+                    Identifier(ip) { if (ip.node.name === "arguments" && ip.getFunctionParent()?.node === cb)
+                        bad = true; },
+                    YieldExpression() { bad = true; },
+                });
+                if (bad)
+                    return;
+                const par = cp.parentPath;
+                let kind;
+                if (par.isExpressionStatement())
+                    kind = "stmt";
+                else if (par.isVariableDeclarator() && par.node.init === cp.node && t.isIdentifier(par.node.id) && par.parentPath.node.declarations.length === 1)
+                    kind = "decl";
+                else if (par.isAssignmentExpression() && par.node.right === cp.node && par.node.operator === "=" && t.isIdentifier(par.node.left) && par.parentPath.isExpressionStatement())
+                    kind = "assign";
+                else if (par.isReturnStatement())
+                    kind = "return";
+                else
+                    return;
+                // the callback's own names must not alias the function's: rename on clash
+                const fnScope = cbPath.scope.getFunctionParent().parent; // the enclosing function's scope (through the callback's own)
+                for (const name of Object.keys(cbPath.scope.bindings))
+                    if (fnScope.hasBinding(name))
+                        cbPath.scope.rename(name, fresh() + "_" + name);
+                cbPath.traverse({ Scopable(sp) { for (const name of Object.keys(sp.scope.bindings))
+                        if (sp.scope !== cbPath.scope && fnScope.hasBinding(name))
+                            sp.scope.rename(name, fresh() + "_" + name); } });
+                const a = fresh(), i = fresh(), r = fresh();
+                const [q0, q1, q2] = cb.params;
+                const accP = method === "reduce" ? q0 : undefined, itemP = method === "reduce" ? q1 : q0, idxP = method === "reduce" ? q2 : q1;
+                const itemId = itemP && t.isIdentifier(itemP) ? itemP.name : fresh();
+                const item = () => t.identifier(itemId);
+                const assign = (name, e) => t.expressionStatement(t.assignmentExpression("=", t.identifier(name), e));
+                const push = (e) => t.expressionStatement(t.callExpression(t.memberExpression(t.identifier(r), t.identifier("push")), [e]));
+                const brk = () => t.breakStatement(), cont = () => t.continueStatement();
+                const undef = () => t.identifier("undefined");
+                const onReturn = (e) => {
+                    const v = e ?? undef();
+                    switch (method) {
+                        case "forEach": return [cont()];
+                        case "map": return [push(v), cont()];
+                        case "filter": return [t.ifStatement(v, push(item())), cont()];
+                        case "some": return [t.ifStatement(v, t.blockStatement([assign(r, t.booleanLiteral(true)), brk()])), cont()];
+                        case "every": return [t.ifStatement(t.unaryExpression("!", v), t.blockStatement([assign(r, t.booleanLiteral(false)), brk()])), cont()];
+                        case "find": return [t.ifStatement(v, t.blockStatement([assign(r, item()), brk()])), cont()];
+                        case "findIndex": return [t.ifStatement(v, t.blockStatement([assign(r, t.identifier(i)), brk()])), cont()];
+                        default: return [assign(accP.name, v), cont()]; // reduce
+                    }
+                };
+                const body = t.isBlockStatement(cb.body) ? t.cloneNode(cb.body, true) : t.blockStatement([t.returnStatement(t.cloneNode(cb.body, true))]);
+                const wrapper = t.functionDeclaration(t.identifier("__w"), [], body);
+                traverse(t.file(t.program([wrapper])), { ReturnStatement(rp) { if (rp.getFunctionParent()?.node === wrapper)
+                        rp.replaceWithMultiple(onReturn(rp.node.argument ?? null)); } });
+                const loopBody = [];
+                if (itemP)
+                    loopBody.push(t.variableDeclaration("const", [t.variableDeclarator(t.isIdentifier(itemP) ? t.identifier(itemId) : itemP, t.memberExpression(t.identifier(a), t.identifier(i), true))]));
+                if (idxP && t.isIdentifier(idxP))
+                    loopBody.push(t.variableDeclaration("const", [t.variableDeclarator(idxP, t.identifier(i))]));
+                loopBody.push(...wrapper.body.body, ...onReturn(null).filter((st) => !t.isContinueStatement(st))); // falling off the end returns undefined
+                const loop = t.forStatement(t.variableDeclaration("let", [t.variableDeclarator(t.identifier(i), t.numericLiteral(0))]), t.binaryExpression("<", t.identifier(i), t.memberExpression(t.identifier(a), t.identifier("length"))), t.updateExpression("++", t.identifier(i)), t.blockStatement(loopBody));
+                const init = method === "map" || method === "filter" ? [t.variableDeclaration("const", [t.variableDeclarator(t.identifier(r), t.arrayExpression([]))])]
+                    : method === "some" ? [t.variableDeclaration("let", [t.variableDeclarator(t.identifier(r), t.booleanLiteral(false))])]
+                        : method === "every" ? [t.variableDeclaration("let", [t.variableDeclarator(t.identifier(r), t.booleanLiteral(true))])]
+                            : method === "find" ? [t.variableDeclaration("let", [t.variableDeclarator(t.identifier(r), undef())])]
+                                : method === "findIndex" ? [t.variableDeclaration("let", [t.variableDeclarator(t.identifier(r), t.unaryExpression("-", t.numericLiteral(1)))])]
+                                    : method === "reduce" ? [t.variableDeclaration("let", [t.variableDeclarator(t.identifier(accP.name), args[1])])] : [];
+                const result = () => (method === "reduce" ? t.identifier(accP.name) : t.identifier(r));
+                const target = kind === "decl" ? par.node.id : kind === "assign" ? par.node.left : kind === "return" ? t.identifier(fresh()) : null;
+                const arrayBranch = t.blockStatement([...init, loop, ...(target && method !== "forEach" ? [assign(target.name, result())] : [])]);
+                const native = t.callExpression(t.memberExpression(t.identifier(a), t.identifier(method)), [cb, ...args.slice(1)]);
+                nativeKept.add(native);
+                const nativeBranch = target && method !== "forEach" ? assign(target.name, native) : t.expressionStatement(native);
+                const block = t.blockStatement([
+                    t.variableDeclaration("const", [t.variableDeclarator(t.identifier(a), c.object)]),
+                    t.ifStatement(t.callExpression(t.memberExpression(t.identifier("Array"), t.identifier("isArray")), [t.identifier(a)]), arrayBranch, nativeBranch),
+                ]);
+                const stmt = cp.getStatementParent();
+                if (kind === "decl")
+                    stmt.replaceWithMultiple([t.variableDeclaration("let", [t.variableDeclarator(t.identifier(target.name))]), block]);
+                else if (kind === "return")
+                    stmt.replaceWithMultiple([t.variableDeclaration("let", [t.variableDeclarator(t.identifier(target.name))]), block, t.returnStatement(t.identifier(target.name))]);
+                else
+                    stmt.replaceWith(block);
+                acted = true;
+                cp.stop();
+            } });
+        if (!acted)
+            break;
+    }
+}
+// ---- sync calls of VALUES as pump-dispatched parks (opts.syncCalls) ----------------------
+// A call whose callee is a value the segment holds — a captured function (`t(k)`), a
+// method of `this` or of a local (`this.translate(k)`, `lib.get(k)`) — lowers like an
+// awaited member call (rewriteDynAwaits): the pump resolves it where the run is — a
+// shipped closure's or a compiled class's program as a sub-frame (so the stop rule covers
+// ITS segments), a session twin, a native call on a live object — or parks the call home
+// with the view. Calls to module code (a module-level function, an import, a global) and
+// calls inside nested functions stay plain JS. The pump never awaits a sync call.
+// a local const bound to an arrow function — as written, or as the stub wrapper a
+// converted closure left in its place (`(__tl_orig => …)(x => …)`)
+function arrowBound(cp, name, fnNode) {
+    const b = cp.scope.getBinding(name);
+    if (!b || b.kind !== "const" || !b.path.isVariableDeclarator() || b.scope.getFunctionParent()?.path.node !== fnNode)
+        return false;
+    const init = b.path.node.init;
+    return t.isArrowFunctionExpression(init) || (t.isCallExpression(init) && t.isArrowFunctionExpression(init.callee) && init.arguments.length === 1 && t.isArrowFunctionExpression(init.arguments[0]));
+}
+function rewriteSyncCalls(file, fnNode) {
+    const SPECIAL = new Set(["R", "D", "DF", "DS", "DSO", "C", "deref"]);
+    traverse(file, { CallExpression(cp) {
+            if (cp.getFunctionParent()?.node !== fnNode)
+                return; // a nested function's call: plain JS
+            if (cp.parentPath.isYieldExpression() || cp.parentPath.isAwaitExpression())
+                return; // a suspension already; an awaited value stays an await
+            const c = cp.node.callee;
+            // a param or local of THIS function (captures are __caps members by now); anything
+            // else bound outside, or unbound, is module code or a global
+            const localValue = (name) => { const b = cp.scope.getBinding(name); return !!b && b.scope.getFunctionParent()?.path.node === fnNode; };
+            let y;
+            if (t.isIdentifier(c)) {
+                if (SPECIAL.has(c.name) || suspSet.has(c.name))
+                    return;
+                // a module-level function: plain code — unless syncMethods compiles it too, when its
+                // program runs as a sub-frame (a view argument is then read under the stop rule)
+                if (!localValue(c.name) && !(SYNC_METHODS && MODULE_FNS.has(c.name) && !cp.scope.getBinding(c.name)))
+                    return; // unbound in the lowered copy = the module's
+                y = t.yieldExpression(t.callExpression(t.identifier("C"), [c, ...cp.node.arguments]));
+            }
+            else if (t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.property) && t.isIdentifier(c.object, { name: "__caps" })) {
+                // a captured function called bare in the source (`t(k)` -> `__caps.t(k)`): a call of
+                // the VALUE, with no receiver — not a method of the caps object
+                y = t.yieldExpression(t.callExpression(t.identifier("C"), [c, ...cp.node.arguments]));
+            }
+            else if (t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.object) && t.isIdentifier(c.property) && (c.property.name === "call" || c.property.name === "apply") && arrowBound(cp, c.object.name, fnNode)) {
+                // `f.call(this, a)` / `f.apply(this, xs)` on a local ARROW: an arrow has no `this` of
+                // its own, so the thisArg is noise — a plain call of the value (its program, when
+                // it compiled)
+                const [, ...rest] = cp.node.arguments;
+                const args = c.property.name === "call" ? rest : rest.length ? [t.spreadElement(rest[0])] : [];
+                y = t.yieldExpression(t.callExpression(t.identifier("C"), [c.object, ...args]));
+            }
+            else if (t.isMemberExpression(c) && (c.computed ? !t.isPrivateName(c.property) : t.isIdentifier(c.property))) {
+                const o = c.object;
+                if (t.isSuper(o))
+                    return;
+                if (t.isIdentifier(o) && !localValue(o.name))
+                    return; // a module object's or a global's method (Object.keys, JSON.parse, a module-level helper)
+                if (!(t.isThisExpression(o) || t.isIdentifier(o) || t.isMemberExpression(o) || t.isCallExpression(o)))
+                    return; // a literal's method: native
+                const member = c.computed ? c.property : t.stringLiteral(c.property.name); // `o[k](…)`: the member is a value
+                y = t.yieldExpression(t.callExpression(t.identifier("DS"), [o, member, ...cp.node.arguments]));
+            }
+            else
+                return;
+            y.loc = cp.node.loc;
+            cp.replaceWith(y);
+        },
+        // `o?.m(a)` — the same park, guarded: `o == null ? undefined : yield DS(o, "m", a)`. Only
+        // when `o` is a side-effect-free chain (this, a local, their members), which re-evaluates
+        // safely; anything else stays native (and the stop rule still fences a view receiver)
+        OptionalCallExpression(cp) {
+            if (cp.getFunctionParent()?.node !== fnNode)
+                return;
+            if (cp.parentPath.isYieldExpression() || cp.parentPath.isAwaitExpression())
+                return;
+            const c = cp.node.callee;
+            if (!(t.isOptionalMemberExpression(c) || t.isMemberExpression(c)) || c.computed || !t.isIdentifier(c.property))
+                return; // `o.m?.()` has a plain member callee; `o?.m()` an optional one
+            const o = c.object;
+            if (t.isIdentifier(o)) {
+                const b = cp.scope.getBinding(o.name);
+                if (!b || b.scope.getFunctionParent()?.path.node !== fnNode)
+                    return;
+            } // a module object's optional method: native
+            if (cp.node.optional && !(t.isOptionalMemberExpression(c) && c.optional)) { // `o.m?.(a)`: guards the MEMBER — the pump answers undefined when it is null
+                const y = t.yieldExpression(t.callExpression(t.identifier("DSO"), [o, t.stringLiteral(c.property.name), ...cp.node.arguments]));
+                y.loc = cp.node.loc;
+                cp.replaceWith(y);
+                return;
+            }
+            const pure = (e) => t.isThisExpression(e) || t.isIdentifier(e) || ((t.isMemberExpression(e) || t.isOptionalMemberExpression(e)) && !e.computed && pure(e.object));
+            if (!pure(o))
+                return;
+            const guard = t.binaryExpression("==", t.cloneNode(o, true), t.nullLiteral());
+            const y = t.yieldExpression(t.callExpression(t.identifier("DS"), [o, t.stringLiteral(c.property.name), ...cp.node.arguments]));
+            y.loc = cp.node.loc;
+            cp.replaceWith(t.conditionalExpression(guard, t.identifier("undefined"), y));
+        } });
+}
+/** The exported name an import specifier brings in ("default", "*" for a namespace). */
+const importedName = (spec) => (t.isImportSpecifier(spec) ? (t.isIdentifier(spec.imported) ? spec.imported.name : spec.imported.value) : t.isImportDefaultSpecifier(spec) ? "default" : "*");
+function sliceModule(src, names, importOk) {
+    const ast = parser.parse(src, { sourceType: "module", plugins: ["jsx"] });
+    let out = null;
+    traverse(ast, { Program(pp) {
+            const scope = pp.scope;
+            const exported = new Map(); // exported name -> the module-level binding behind it
+            for (const sp of pp.get("body")) {
+                if (!sp.isExportNamedDeclaration() || sp.node.source)
+                    continue; // a re-export is another module's code: not sliced
+                if (sp.node.declaration)
+                    for (const id of Object.keys(t.getBindingIdentifiers(sp.node.declaration))) {
+                        const b = scope.getBinding(id);
+                        if (b)
+                            exported.set(id, b);
+                    }
+                for (const s of sp.node.specifiers)
+                    if (t.isExportSpecifier(s)) {
+                        const b = scope.getBinding(s.local.name);
+                        if (b)
+                            exported.set(t.isIdentifier(s.exported) ? s.exported.name : s.exported.value, b);
+                    }
+            }
+            // an initializer that runs nothing when the module loads
+            const inert = (e) => !e || t.isFunction(e) || t.isClass(e) || t.isIdentifier(e) || t.isLiteral(e) && !(t.isTemplateLiteral(e) && e.expressions.some((x) => !inert(x)))
+                || (t.isObjectExpression(e) && e.properties.every((pr) => t.isObjectMethod(pr) || (t.isObjectProperty(pr) && (!pr.computed || inert(pr.key)) && inert(pr.value)) || (t.isSpreadElement(pr) && inert(pr.argument))))
+                || (t.isArrayExpression(e) && e.elements.every((x) => x === null || (t.isSpreadElement(x) ? inert(x.argument) : inert(x))))
+                || (t.isUnaryExpression(e) && e.operator !== "delete" && inert(e.argument)) || ((t.isBinaryExpression(e) || t.isLogicalExpression(e)) && inert(e.left) && inert(e.right))
+                || (t.isConditionalExpression(e) && inert(e.test) && inert(e.consequent) && inert(e.alternate))
+                || (t.isMemberExpression(e) && !e.computed && inert(e.object))
+                || ((t.isCallExpression(e) || t.isNewExpression(e)) && !!e.leadingComments?.some((c) => /[@#]__PURE__/.test(c.value)))
+                || (t.isParenthesizedExpression(e) && inert(e.expression));
+            const closureOf = (root) => {
+                const decls = new Set(), imports = new Set(), work = [root];
+                while (work.length) {
+                    const b = work.pop();
+                    if (decls.has(b) || imports.has(b))
+                        continue;
+                    if (b.kind === "module") {
+                        const decl = b.path.parentPath?.node;
+                        if (!t.isImportDeclaration(decl) || !importOk(decl.source.value))
+                            return null;
+                        imports.add(b);
+                        continue;
+                    }
+                    const d = b.path;
+                    if (b.constantViolations.length || !(d.isFunctionDeclaration() || d.isClassDeclaration() || (d.isVariableDeclarator() && t.isIdentifier(d.node.id) && inert(d.node.init))))
+                        return null;
+                    decls.add(b);
+                    let ok = true;
+                    d.traverse({
+                        ReferencedIdentifier(ip) { const ib = ip.scope.getBinding(ip.node.name); if (ib && ib.scope.path.isProgram())
+                            work.push(ib); },
+                        "JSXElement|JSXFragment"() { ok = false; },
+                    });
+                    if (!ok)
+                        return null;
+                }
+                return { decls, imports };
+            };
+            const decls = new Set(), imports = new Set(), kept = [];
+            for (const name of new Set(names)) {
+                const b = exported.get(name), c = b && b.kind !== "module" ? closureOf(b) : null;
+                if (!c)
+                    continue;
+                kept.push([name, b]);
+                for (const x of c.decls)
+                    decls.add(x);
+                for (const x of c.imports)
+                    imports.add(x);
+            }
+            if (kept.length) {
+                const body = [];
+                for (const sp of pp.get("body")) {
+                    const d = sp.isExportNamedDeclaration() && sp.node.declaration ? sp.node.declaration : sp.node;
+                    if (t.isFunctionDeclaration(d) || t.isClassDeclaration(d)) {
+                        if (d.id && [...decls].some((b) => b.path.node === d))
+                            body.push(gen(d));
+                    }
+                    else if (t.isVariableDeclaration(d)) {
+                        const ds = d.declarations.filter((x) => [...decls].some((b) => b.path.node === x));
+                        if (ds.length)
+                            body.push(gen(t.variableDeclaration(d.kind, ds)));
+                    }
+                }
+                body.push(`export { ${kept.map(([name, b]) => (b.identifier.name === name ? name : `${b.identifier.name} as ${name}`)).join(", ")} };`);
+                const bySource = new Map();
+                for (const b of imports) {
+                    const src = b.path.parentPath.node.source.value;
+                    (bySource.get(src) ?? bySource.set(src, []).get(src)).push({ imported: importedName(b.path.node), local: b.identifier.name });
+                }
+                out = { names: kept.map(([name]) => name), body: body.join("\n"), imports: [...bySource].map(([source, specifiers]) => ({ source, specifiers })) };
+            }
+            pp.stop();
+        } });
+    return out;
+}
+let SIBLINGS = new Map();
+let SIBLING_OF = new Map();
+/** Lower one closure unit; returns its captures, or null when it has too few parks.
+ *  Throws (with the reason) when the function can't be carried. A named component unit
+ *  lowers once: a sibling that calls it may ask first (lowerCapsUnitNow "direct"). */
+function lowerCapsUnit(u, progs, meta) {
+    const sib = SIBLING_OF.get(u.fnPath.node);
+    if (!sib)
+        return lowerCapsUnitNow(u, progs, meta)?.captures ?? null;
+    if (sib.done !== undefined) {
+        if (sib.done instanceof Error)
+            throw sib.done;
+        return sib.done ? sib.done.captures : null;
+    }
+    sib.busy = true;
+    try {
+        sib.done = lowerCapsUnitNow(u, progs, meta);
+        return sib.done ? sib.done.captures : null;
+    }
+    catch (e) {
+        sib.done = e;
+        throw e;
+    }
+    finally {
+        sib.busy = false;
+    }
+}
+function lowerCapsUnitNow(u, progs, meta) {
+    const fn = u.fnPath.node;
+    const label = `${u.owner.replace(/^\w+:/, "")}.${u.fnName}`;
+    // free bindings — the caps. EVERYTHING bound outside the function captures: closure
+    // refs and services, and MODULE-scope imports/consts alike. Module singletons (a
+    // router, i18n, a base store) are browser-owned live values the slot rule couldn't
+    // fence as imports — through the caps handle they fence like any owned slot, and the
+    // machine's server bundle needs (almost) no app imports. An ASSIGNMENT to a captured
+    // binding can't be carried (the caps object is a snapshot of bindings, not the
+    // bindings themselves) — the function stays original.
+    const captures = [];
+    const capBindings = new Map();
+    const seen = new Set();
+    const free = new Set();
+    const within = (p, anc) => p === anc || !!p.findParent((q) => q === anc);
+    const importAllowed = (b) => {
+        if (MODULE_CODE === true)
+            return true;
+        const decl = b.path.parentPath?.node;
+        if (!Array.isArray(MODULE_CODE) || !t.isImportDeclaration(decl))
+            return false;
+        const src = decl.source.value, imported = importedName(b.path.node);
+        return MODULE_CODE.some((e) => (typeof e === "string" ? e === src : e.source === src && e.names.includes(imported)));
+    };
+    const safeTop = new Map();
+    const safeAtTop = (b) => {
+        if (b.kind === "module")
+            return importAllowed(b);
+        if (!b.scope.path.isProgram())
+            return false;
+        const hit = safeTop.get(b);
+        if (hit !== undefined)
+            return hit;
+        safeTop.set(b, true); // a cycle through itself is fine
+        let ok = true;
+        const decl = b.path;
+        decl.traverse({
+            ReferencedIdentifier(ip) {
+                if (!ok)
+                    return;
+                const ib = ip.scope.getBinding(ip.node.name);
+                if (!ib || within(ib.scope.path, decl))
+                    return; // its own local, or a global
+                if (!safeAtTop(ib))
+                    ok = false;
+            },
+            "JSXElement|JSXFragment"() { ok = false; },
+        });
+        safeTop.set(b, ok);
+        return ok;
+    };
+    const moduleCode = (b) => {
+        if (MODULE_CODE === false)
+            return false;
+        if (b.kind === "module")
+            return importAllowed(b); // an import: any source, or one the build vetted as loadable off the browser (vite.mts serverSafe)
+        return b.scope.path.isProgram() && (b.kind === "hoisted" || b.path.isClassDeclaration()
+            || (b.kind === "const" && b.path.isVariableDeclarator() && (t.isFunction(b.path.node.init) || t.isClass(b.path.node.init)))) && safeAtTop(b);
+    };
+    const onlyCalled = (b) => b.referencePaths.filter((r) => within(r, u.fnPath)).every((r) => r.parentPath?.isCallExpression() && r.parentPath.node.callee === r.node);
+    u.fnPath.traverse({ ReferencedIdentifier(ip) {
+            const name = ip.node.name;
+            if (name === "arguments" && t.isArrowFunctionExpression(fn) && ip.getFunctionParent()?.node === fn)
+                throw new Error(`tierless: ${label} reads the enclosing function's \`arguments\` — an arrow can't carry it; the function stays uncompiled`);
+            if (seen.has(name))
+                return;
+            const b = ip.scope.getBinding(name);
+            if (!b || within(b.scope.path, u.fnPath))
+                return; // fn-local or a true global: stays as-is
+            if (MODULE_CODE && moduleCode(b) && onlyCalled(b)) {
+                seen.add(name);
+                free.add(name);
+                return;
+            }
+            seen.add(name);
+            captures.push(name);
+            capBindings.set(name, b);
+            for (const v of b.constantViolations)
+                if (within(v, u.fnPath))
+                    throw new Error(`tierless: ${label} assigns to captured binding '${name}' — a caps snapshot can't carry the write; the function stays uncompiled`);
+        } });
+    // sibling units this one only awaits by name: direct sub-frame calls (see SIBLINGS). The
+    // callee must compile, and each of its captures must be the SAME binding at every call
+    // site here (nothing in between shadows it) — then its caps are a subset of ours.
+    const direct = new Map();
+    for (const name of [...captures]) {
+        const b = capBindings.get(name), sib = SIBLINGS.get(b);
+        if (!sib || sib.busy || sib.unit.fnPath.node === fn)
+            continue;
+        const refs = b.referencePaths.filter((r) => within(r, u.fnPath));
+        const awaited = refs.every((r) => { const c = r.parentPath; return !!c && c.isCallExpression() && c.node.callee === r.node && !c.node.arguments.some((x) => t.isSpreadElement(x)) && !!c.parentPath?.isAwaitExpression() && c.getFunctionParent()?.node === fn; });
+        if (!awaited)
+            continue;
+        try {
+            lowerCapsUnit(sib.unit, progs, meta);
+        }
+        catch {
+            continue;
+        }
+        const done = sib.done;
+        if (!done || done instanceof Error)
+            continue;
+        if (!done.captures.every((n) => { const cb = done.capBindings.get(n); return !!cb && refs.every((r) => r.scope.getBinding(n) === cb); }))
+            continue;
+        direct.set(name, { progName: sib.unit.progName, captures: done.captures });
+        captures.splice(captures.indexOf(name), 1);
+        for (const n of done.captures) {
+            // already ours, or module code we reference by name. The callee's OWN name can be
+            // among its captures (it recurses, or hands itself on): then we carry the function
+            // value in our caps for it, and still call it directly
+            if (captures.includes(n) || free.has(n))
+                continue;
+            const cb = done.capBindings.get(n);
+            seen.add(n);
+            captures.push(n);
+            capBindings.set(n, cb);
+            for (const v of cb.constantViolations)
+                if (within(v, u.fnPath))
+                    throw new Error(`tierless: ${label} assigns to captured binding '${n}' — a caps snapshot can't carry the write; the function stays uncompiled`);
+        }
+    }
+    // isolated machine copy: function prog(__caps, ...params) { body }, captures rewritten
+    // to __caps.<name> — precisely, via the isolated file's own scope (a nested shadowing
+    // declaration keeps its local meaning). A concise arrow body becomes `return <expr>`.
+    const body = t.isBlockStatement(fn.body) ? t.cloneNode(fn.body, true) : t.blockStatement([t.returnStatement(t.cloneNode(fn.body, true))]);
+    const fnNode = t.functionDeclaration(t.identifier(u.progName), [t.identifier("__caps"), ...fn.params.map((x) => t.cloneNode(x, true))], body);
+    const file = t.file(t.program([fnNode]));
+    const capSet = new Set(captures);
+    // `await sibling(a)` -> Sibling$prog({ its captures, from ours }, a): a suspendable call
+    // (suspSet, for this unit's lowering only), lowered to op "call" — a sub-frame. Before
+    // the caps rewrite: a sibling we also carry as a value (it recurses) is still called by name
+    let siblingCalls = 0;
+    if (direct.size)
+        traverse(file, { AwaitExpression(ap) {
+                if (ap.getFunctionParent()?.node !== fnNode)
+                    return;
+                const arg = ap.node.argument;
+                if (!t.isCallExpression(arg) || !t.isIdentifier(arg.callee) || ap.scope.getBinding(arg.callee.name))
+                    return;
+                const d = direct.get(arg.callee.name);
+                if (!d)
+                    return;
+                const caps = t.objectExpression(d.captures.map((n) => t.objectProperty(t.identifier(n), capSet.has(n) ? t.memberExpression(t.identifier("__caps"), t.identifier(n)) : t.identifier(n))));
+                const call = t.callExpression(t.identifier(d.progName), [caps, ...arg.arguments]);
+                call.loc = ap.node.loc;
+                ap.replaceWith(call);
+                siblingCalls++;
+            } });
+    traverse(file, { ReferencedIdentifier(ip) {
+            if (!capSet.has(ip.node.name) || ip.scope.getBinding(ip.node.name))
+                return; // bound in the copy = shadowed
+            ip.replaceWith(t.memberExpression(t.identifier("__caps"), t.identifier(ip.node.name)));
+        } });
+    const siblingProgs = [...direct.values()].map((d) => d.progName).filter((p) => !suspSet.has(p));
+    for (const p of siblingProgs)
+        suspSet.add(p);
+    try {
+        allowlist(file);
+        rewriteDynAwaits(file, fnNode, free);
+        let yields = siblingCalls; // a sibling call stands for the chain behind it
+        traverse(file, { YieldExpression(yp) { if (isResYield(yp.node) || isAsyncDynYield(yp.node))
+                yields++; } });
+        if (yields < u.minParks)
+            return null; // too few tier-reaching awaits: stays a plain function
+        if (SYNC_CALLS) {
+            traverse(file, { FunctionDeclaration(fp) { if (fp.node === fnNode) {
+                    inlineArrayCallbacks(fp);
+                    fp.stop();
+                } } });
+            rewriteSyncCalls(file, fnNode);
+        } // sync calls of values -> pump-dispatched parks
+        traverse(file, { ThisExpression(tp) {
+                throw new Error(`tierless: ${label} uses \`this\` (line ${tp.node.loc?.start.line ?? "?"}) — a closure function has no instance; the function stays uncompiled`);
+            } });
+        traverse(file, { "JSXElement|JSXFragment"(jp) {
+                throw new Error(`tierless: ${label} builds JSX (line ${jp.node.loc?.start.line ?? "?"}) — rendering stays with the app's own pipeline; the function stays uncompiled`);
+            } });
+        traverse(file, { AwaitExpression(ap) {
+                if (ap.getFunctionParent()?.node !== fnNode)
+                    return; // a nested closure's own await: plain JS, stays
+                throw new Error(`tierless: ${label} awaits a non-call value (line ${ap.node.loc?.start.line ?? "?"}) — a pending native promise can't migrate; the function stays uncompiled`);
+            } });
+        let mpath = null;
+        traverse(file, { FunctionDeclaration(p) { if (p.node.id?.name === u.progName) {
+                mpath = p;
+                p.stop();
+            } } });
+        progs.push(lower(mpath));
+        meta.programs.push(u.progName);
+        meta.methods.push({ class: u.owner, method: u.fnName, program: u.progName });
+        return { captures, capBindings };
+    }
+    finally {
+        for (const p of siblingProgs)
+            suspSet.delete(p);
+    }
+}
+// the routing stub's body: the bound runtime runs the program over a CALL-TIME caps
+// literal from the live closure; unbound, the untouched original runs
+const stubCall = (progName, capsLit, argv, orig, spread) => t.conditionalExpression(t.binaryExpression("===", t.unaryExpression("typeof", t.identifier("__TIERLESS_METHOD__")), t.stringLiteral("function")), t.callExpression(t.identifier("__TIERLESS_METHOD__"), [t.stringLiteral(progName), capsLit, argv]), t.callExpression(t.identifier(orig), [t.spreadElement(spread)]));
+// the stamps a compiled CALLER's dynamic park dispatches on (sibling calls), and the CAPS
+// BUILDER for that dispatch: a sibling's frame arg 0 is ITS OWN caps, which only this
+// closure can build — a caller's dyn park must not hand the sibling the caller's caps
+// (checkAuth reading login's caps was the vikunja auth cluster)
+const stamps = (fnName, progName, capsLit) => [
+    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(fnName), t.identifier("__tierless_program")), t.stringLiteral(progName))),
+    t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(fnName), t.identifier("__tierless_caps")), t.arrowFunctionExpression([], t.cloneNode(capsLit)))),
+];
+const capsLiteral = (captures) => t.objectExpression(captures.map((n) => t.objectProperty(t.identifier(n), t.identifier(n), false, true)));
+/** Compile an `async function f` statement in place: the visible function becomes the stub
+ *  (function declarations hoist, so no declaration-order constraints). */
+function compileDeclUnit(stmtPath, owner, progName, minParks, progs, meta) {
+    const fnName = stmtPath.node.id.name;
+    try {
+        const captures = lowerCapsUnit({ owner, fnName, progName, fnPath: stmtPath, minParks }, progs, meta);
+        if (!captures)
+            return;
+        const origName = "__tierless_orig_" + fnName;
+        const orig = t.functionDeclaration(t.identifier(origName), stmtPath.node.params, stmtPath.node.body, false, stmtPath.node.async);
+        const capsLit = capsLiteral(captures);
+        stmtPath.node.params = [];
+        stmtPath.node.body = t.blockStatement([t.returnStatement(stubCall(progName, capsLit, t.callExpression(t.memberExpression(t.identifier("Array"), t.identifier("from")), [t.identifier("arguments")]), origName, t.identifier("arguments")))]);
+        stmtPath.insertAfter([orig, ...stamps(fnName, progName, capsLit)]);
+    }
+    catch (e) {
+        meta.methods.push({ class: owner, method: fnName, program: null, error: e.message.split("\n")[0] });
+    }
+}
+/** Compile `const f = async (...) => ...` (or an async function expression) in place: the
+ *  original moves to a const declared just before, the declarator becomes a rest-param
+ *  stub (an arrow has no `arguments`), and the stamps follow the statement. */
+function compileConstUnit(declPath, owner, progName, minParks, progs, meta) {
+    const fnName = declPath.node.id.name;
+    const initPath = declPath.get("init");
+    try {
+        const captures = lowerCapsUnit({ owner, fnName, progName, fnPath: initPath, minParks }, progs, meta);
+        if (!captures)
+            return;
+        const origName = "__tierless_orig_" + fnName;
+        const stmt = declPath.parentPath;
+        stmt.insertBefore(t.variableDeclaration("const", [t.variableDeclarator(t.identifier(origName), initPath.node)]));
+        const capsLit = capsLiteral(captures);
+        declPath.node.init = t.arrowFunctionExpression([t.restElement(t.identifier("__tl_args"))], stubCall(progName, capsLit, t.identifier("__tl_args"), origName, t.identifier("__tl_args")));
+        stmt.insertAfter(stamps(fnName, progName, capsLit));
+    }
+    catch (e) {
+        meta.methods.push({ class: owner, method: fnName, program: null, error: e.message.split("\n")[0] });
+    }
+}
+/** Compile an async function passed straight to a call — `useFetch(async () => {...}, set, deps)`
+ *  — in place: the original moves to a const declared before the statement, and the
+ *  argument becomes a rest-param stub over it. Anonymous, so no sibling stamps: nothing can
+ *  name it to call it from compiled code. */
+function compileArgUnit(stmtPath, argPath, owner, progName, minParks, progs, meta) {
+    const fnName = progName.slice(progName.indexOf("$") + 1);
+    try {
+        const captures = lowerCapsUnit({ owner, fnName, progName, fnPath: argPath, minParks }, progs, meta);
+        if (!captures)
+            return;
+        const origName = "__tierless_orig_" + progName.replace(/\$/g, "_");
+        stmtPath.insertBefore(t.variableDeclaration("const", [t.variableDeclarator(t.identifier(origName), argPath.node)]));
+        argPath.replaceWith(t.arrowFunctionExpression([t.restElement(t.identifier("__tl_args"))], stubCall(progName, capsLiteral(captures), t.identifier("__tl_args"), origName, t.identifier("__tl_args"))));
+    }
+    catch (e) {
+        meta.methods.push({ class: owner, method: fnName, program: null, error: e.message.split("\n")[0] });
+    }
+}
 function compileStoreFunctions(ast, progs, meta) {
     traverse(ast, { CallExpression(csp) {
             if (!t.isIdentifier(csp.node.callee, { name: "defineStore" }))
@@ -1399,83 +2587,97 @@ function compileStoreFunctions(ast, progs, meta) {
             for (const stmtPath of body.get("body")) {
                 if (!stmtPath.isFunctionDeclaration() || !stmtPath.node.async || !stmtPath.node.id)
                     continue;
-                const fnName = stmtPath.node.id.name;
-                const progName = storeKey + "$" + fnName;
-                try {
-                    // free bindings — the caps. EVERYTHING bound outside the function captures:
-                    // setup-scope refs and services, and MODULE-scope imports/consts alike. Module
-                    // singletons (a router, i18n, a base store) are browser-owned live values the
-                    // slot rule couldn't fence as imports — through the caps handle they fence like
-                    // any owned slot, and the machine's server bundle needs (almost) no app imports.
-                    // An ASSIGNMENT to a captured binding can't be carried (the caps object is a
-                    // snapshot of bindings, not the bindings themselves) — the function stays original.
-                    const captures = [];
-                    const seen = new Set();
-                    const within = (p, anc) => p === anc || !!p.findParent((q) => q === anc);
-                    stmtPath.traverse({ ReferencedIdentifier(ip) {
-                            const name = ip.node.name;
-                            if (seen.has(name))
-                                return;
-                            const b = ip.scope.getBinding(name);
-                            if (!b || within(b.scope.path, stmtPath))
-                                return; // fn-local or a true global: stays as-is
-                            seen.add(name);
-                            captures.push(name);
-                            for (const v of b.constantViolations)
-                                if (within(v, stmtPath))
-                                    throw new Error(`tierless: ${storeKey}.${fnName} assigns to captured binding '${name}' — a caps snapshot can't carry the write; the function stays uncompiled`);
-                        } });
-                    // isolated machine copy: function key$f(__caps, ...params) { body }, captures
-                    // rewritten to __caps.<name> — precisely, via the isolated file's own scope
-                    // (a nested shadowing declaration keeps its local meaning)
-                    const fnNode = t.functionDeclaration(t.identifier(progName), [t.identifier("__caps"), ...stmtPath.node.params.map((x) => t.cloneNode(x, true))], t.cloneNode(stmtPath.node.body, true));
-                    const file = t.file(t.program([fnNode]));
-                    const capSet = new Set(captures);
-                    traverse(file, { ReferencedIdentifier(ip) {
-                            if (!capSet.has(ip.node.name) || ip.scope.getBinding(ip.node.name))
-                                return; // bound in the copy = shadowed
-                            ip.replaceWith(t.memberExpression(t.identifier("__caps"), t.identifier(ip.node.name)));
-                        } });
-                    allowlist(file);
-                    rewriteDynAwaits(file, fnNode);
-                    let yields = 0;
-                    traverse(file, { YieldExpression(yp) { if (isResYield(yp.node) || isDynYield(yp.node))
-                            yields++; } });
-                    if (!yields)
-                        continue; // no tier-reaching awaits: stays a plain function
-                    traverse(file, { ThisExpression(tp) {
-                            throw new Error(`tierless: ${storeKey}.${fnName} uses \`this\` (line ${tp.node.loc?.start.line ?? "?"}) — setup-store functions have no instance; the function stays uncompiled`);
-                        } });
-                    traverse(file, { AwaitExpression(ap) {
-                            if (ap.getFunctionParent()?.node !== fnNode)
-                                return; // a nested closure's own await: plain JS, stays
-                            throw new Error(`tierless: ${storeKey}.${fnName} awaits a non-call value (line ${ap.node.loc?.start.line ?? "?"}) — a pending native promise can't migrate; the function stays uncompiled`);
-                        } });
-                    let mpath = null;
-                    traverse(file, { FunctionDeclaration(p) { if (p.node.id?.name === progName) {
-                            mpath = p;
-                            p.stop();
-                        } } });
-                    progs.push(lower(mpath));
-                    meta.programs.push(progName);
-                    meta.methods.push({ class: "store:" + storeKey, method: fnName, program: progName });
-                    // keep the original under a mangled name; the visible function becomes the stub.
-                    // The caps literal is built AT CALL TIME from the live closure — always current,
-                    // no declaration-order constraints (function declarations hoist).
-                    const origName = "__tierless_orig_" + fnName;
-                    const orig = t.functionDeclaration(t.identifier(origName), stmtPath.node.params, stmtPath.node.body, false, stmtPath.node.async);
-                    const capsLit = t.objectExpression(captures.map((n) => t.objectProperty(t.identifier(n), t.identifier(n), false, true)));
-                    stmtPath.node.params = [];
-                    stmtPath.node.body = t.blockStatement([t.returnStatement(t.conditionalExpression(t.binaryExpression("===", t.unaryExpression("typeof", t.identifier("__TIERLESS_METHOD__")), t.stringLiteral("function")), t.callExpression(t.identifier("__TIERLESS_METHOD__"), [t.stringLiteral(progName), capsLit,
-                            t.callExpression(t.memberExpression(t.identifier("Array"), t.identifier("from")), [t.identifier("arguments")])]), t.callExpression(t.identifier(origName), [t.spreadElement(t.identifier("arguments"))])))]);
-                    stmtPath.insertAfter([orig,
-                        // the stamp a compiled CALLER's dynamic park dispatches on (sibling store calls)
-                        t.expressionStatement(t.assignmentExpression("=", t.memberExpression(t.identifier(fnName), t.identifier("__tierless_program")), t.stringLiteral(progName)))]);
-                }
-                catch (e) {
-                    meta.methods.push({ class: "store:" + storeKey, method: fnName, program: null, error: e.message.split("\n")[0] });
+                compileDeclUnit(stmtPath, "store:" + storeKey, storeKey + "$" + stmtPath.node.id.name, 1, progs, meta);
+            }
+        } });
+}
+// A component or hook: a TOP-LEVEL function (declared, or a const arrow/function
+// expression, exported or not) whose body declares async functions. Only statements
+// directly in its body are units — a callback nested deeper is plain JS.
+function compileComponentFunctions(ast, progs, meta, skip) {
+    traverse(ast, { Program(pp) {
+            const containers = [];
+            for (let sp of pp.get("body")) {
+                if ((sp.isExportNamedDeclaration() || sp.isExportDefaultDeclaration()) && sp.node.declaration)
+                    sp = sp.get("declaration");
+                if (sp.isFunctionDeclaration())
+                    containers.push([sp.node.id?.name ?? "default", sp]);
+                else if (sp.isVariableDeclaration()) {
+                    for (const d of sp.get("declarations")) {
+                        const init = d.get("init");
+                        if (t.isIdentifier(d.node.id) && !Array.isArray(init) && (init.isArrowFunctionExpression() || init.isFunctionExpression()))
+                            containers.push([d.node.id.name, init]);
+                    }
                 }
             }
+            for (const [name, cp] of containers) {
+                if (skip.has(name))
+                    continue; // compiled whole as a program already
+                const body = cp.get("body");
+                if (!body.isBlockStatement())
+                    continue;
+                const owner = "fn:" + name;
+                const argCount = new Map();
+                // the container's named units, for sibling calls (SIBLINGS)
+                SIBLINGS = new Map();
+                SIBLING_OF = new Map();
+                const sibling = (b, fnName, fnPath) => {
+                    if (!b)
+                        return;
+                    const s = { unit: { owner, fnName, progName: name + "$" + fnName, fnPath, minParks: 2 } };
+                    SIBLINGS.set(b, s);
+                    SIBLING_OF.set(fnPath.node, s);
+                };
+                for (const stmtPath of body.get("body")) {
+                    if (stmtPath.isFunctionDeclaration() && stmtPath.node.async && stmtPath.node.id)
+                        sibling(body.scope.getBinding(stmtPath.node.id.name), stmtPath.node.id.name, stmtPath);
+                    else if (stmtPath.isVariableDeclaration())
+                        for (const d of stmtPath.get("declarations")) {
+                            const init = d.get("init");
+                            if (t.isIdentifier(d.node.id) && (init.isArrowFunctionExpression() || init.isFunctionExpression()) && init.node.async)
+                                sibling(body.scope.getBinding(d.node.id.name), d.node.id.name, init);
+                        }
+                }
+                for (const stmtPath of body.get("body")) {
+                    // async functions passed straight to a hook call: `useFetch(async () => {...}, ...)` as
+                    // a statement, or as a declarator's init (`const x = useQuery(async () => ...)`)
+                    const calls = [];
+                    if (stmtPath.isExpressionStatement() && stmtPath.get("expression").isCallExpression())
+                        calls.push(stmtPath.get("expression"));
+                    if (stmtPath.isVariableDeclaration())
+                        for (const d of stmtPath.get("declarations")) {
+                            const i = d.get("init");
+                            if (!Array.isArray(i) && i.isCallExpression())
+                                calls.push(i);
+                        }
+                    for (const cp of calls) {
+                        if (!t.isIdentifier(cp.node.callee))
+                            continue;
+                        const callee = cp.node.callee.name;
+                        for (const ap of cp.get("arguments")) {
+                            if (!(ap.isArrowFunctionExpression() || ap.isFunctionExpression()) || !ap.node.async)
+                                continue;
+                            const n = argCount.get(callee) ?? 0;
+                            argCount.set(callee, n + 1);
+                            compileArgUnit(stmtPath, ap, owner, `${name}$${callee}${n}`, 2, progs, meta);
+                        }
+                    }
+                    if (stmtPath.isFunctionDeclaration() && stmtPath.node.async && stmtPath.node.id) {
+                        compileDeclUnit(stmtPath, owner, name + "$" + stmtPath.node.id.name, 2, progs, meta);
+                    }
+                    else if (stmtPath.isVariableDeclaration()) {
+                        for (const d of stmtPath.get("declarations")) {
+                            const init = d.node.init;
+                            if (t.isIdentifier(d.node.id) && (t.isArrowFunctionExpression(init) || t.isFunctionExpression(init)) && init.async) {
+                                compileConstUnit(d, owner, name + "$" + d.node.id.name, 2, progs, meta);
+                            }
+                        }
+                    }
+                }
+            }
+            SIBLINGS = new Map();
+            SIBLING_OF = new Map();
+            pp.stop();
         } });
 }
 // Lower ONE method in isolation: synthesize `function Cls$m(__self, ...params) { body }`
@@ -1488,6 +2690,13 @@ function lowerMethod(clsName, mName, m, progName, tierSiblings = new Set()) {
     const file = t.file(t.program([fnNode]));
     allowlist(file); // recognizes both this.<ns> and __self.<ns>, so it can run before the this-rewrite
     rewriteDynAwaits(file, fnNode); // awaited member calls -> dynamic parks; bare awaits still reject below
+    if (SYNC_CALLS) {
+        traverse(file, { FunctionDeclaration(fp) { if (fp.node === fnNode) {
+                inlineArrayCallbacks(fp);
+                fp.stop();
+            } } });
+        rewriteSyncCalls(file, fnNode);
+    } // sync calls of values -> pump-dispatched parks
     // a WRAPPER's `return this.m(...)` where m is a tier-calling sibling: the callee is
     // promise-returning by construction, so the tail joins the run as a dyn park — the
     // chains real services build out of delegation (update -> post) stay ONE traced run.
@@ -1503,9 +2712,9 @@ function lowerMethod(clsName, mName, m, progName, tierSiblings = new Set()) {
             }
         } });
     let yields = 0;
-    traverse(file, { YieldExpression(yp) { if (isResYield(yp.node) || isDynYield(yp.node))
+    traverse(file, { YieldExpression(yp) { if (isResYield(yp.node) || isAsyncDynYield(yp.node))
             yields++; } });
-    if (!yields)
+    if (!yields && !SYNC_METHODS)
         return null; // no tier calls: not a compilation candidate, no report either
     traverse(file, { Super(sp) {
             throw new Error(`tierless: ${clsName}.${mName} uses super (line ${sp.node.loc?.start.line ?? "?"}) — super dispatch can't be carried by the frame yet; the method stays uncompiled`);
@@ -1529,8 +2738,31 @@ function lowerMethod(clsName, mName, m, progName, tierSiblings = new Set()) {
         } } });
     return lower(path);
 }
+/** The names a module READS but never declares — its free identifiers (Babel's scope globals). */
+function undeclared(code) {
+    const ast = typeof code === "string" ? parser.parse(code, { sourceType: "module", plugins: ["jsx"] }) : code;
+    let out = [];
+    traverse(ast, { Program(p) { out = Object.keys(p.scope.globals); p.stop(); } });
+    return out;
+}
+/** A compiled module may read only what its SOURCE read from outside (its own globals) and
+ *  the language's builtins: a program that names anything else names something that is
+ *  not in scope where the program runs — a component-local binding left bare in a machine
+ *  at module scope, an import the server module dropped. Both have happened (a recursive
+ *  sibling's own name; a helper reached only through a spread), and both surfaced only as
+ *  a ReferenceError on the tier that ran the code. Checked on every emitted module; a
+ *  violation fails the compile (under the plugin's auto mode the module then runs stock). */
+const BUILTINS = new Set([...Object.getOwnPropertyNames(globalThis), "arguments"]);
+function assertClosed(what, code, origGlobals) {
+    const stray = undeclared(code).filter((n) => !origGlobals.has(n) && !BUILTINS.has(n));
+    if (stray.length)
+        throw new Error(`tierless: ${srcFile}: the compiled ${what} reads ${stray.map((n) => "'" + n + "'").join(", ")}, which nothing in it defines — a compiler defect; the module is left uncompiled`);
+}
 function compile(src, preamble) {
-    const ast = parser.parse(src, { sourceType: "module" });
+    // jsx: a component module arrives with its JSX preserved (vite.mts) — it passes through
+    // the kept code untouched; a compiled unit may not contain any (lowerCapsUnit)
+    const ast = parser.parse(src, { sourceType: "module", plugins: ["jsx"] });
+    const origGlobals = new Set(undeclared(ast)); // before any rewrite: what the source itself reads from outside
     allowlist(ast);
     checkNestedSuspensions(ast);
     USED_FORIN = false;
@@ -1539,7 +2771,21 @@ function compile(src, preamble) {
     fnSlots = {};
     const { fnPaths, rest, susp } = collectProgram(ast);
     suspSet = susp;
+    MODULE_FNS = new Set();
+    for (const st of ast.program.body) {
+        const d = t.isExportNamedDeclaration(st) ? st.declaration : st;
+        if (t.isFunctionDeclaration(d) && d.id)
+            MODULE_FNS.add(d.id.name);
+        else if (t.isVariableDeclaration(d))
+            for (const dc of d.declarations)
+                if (t.isIdentifier(dc.id) && t.isFunction(dc.init))
+                    MODULE_FNS.add(dc.id.name);
+    }
     const pure = [], progs = [], meta = { programs: [], exported: [], pure: [], imports: relativeImports(rest), methods: [] };
+    // component/hook closures (opt-in) BEFORE the pure print below: a component is a pure
+    // top-level function, printed from its node, so the stub swap must land first
+    if (CLOSURES)
+        compileComponentFunctions(ast, progs, meta, suspSet);
     for (const [name, { p, exported }] of fnPaths) { // pure single-tier fns run wholesale (lower() handles suspendable ones)
         if (suspSet.has(name)) {
             progs.push(lower(p));
@@ -1554,7 +2800,14 @@ function compile(src, preamble) {
             meta.pure.push(name);
         } // a pure helper can still mutate continuation state
     }
+    if (SYNC_CLOSURES) {
+        boxCapturedWrites(ast);
+        rewriteBinds(ast, rest);
+        convertClosures(ast, progs, meta);
+    } // before: programs are lowered from the rewritten bodies, stubs included
     compileClassMethods(ast, progs, meta, rest); // class methods with tier calls (their nodes sit in `rest` — the stub swap lands in `kept`)
+    if (SYNC_CLOSURES)
+        convertSyncClosures(ast, progs, meta, rest); // after: it keeps a compiled class's bare identity
     compileStoreFunctions(ast, progs, meta); // setup-store functions (defineStore closures) — stub swaps mutate nodes already in `rest`
     const head = preamble + (TRACK_WRITES ? "\n" + TRACK_PREAMBLE : "");
     const kept = rest.length ? rest.map(gen).join("\n") + "\n" : ""; // imports / top-level state the module declared
@@ -1589,8 +2842,11 @@ function compile(src, preamble) {
         // preceded by '.' or a word char: `__caps.router` is a property walk through the
         // caps handle, not a use of the router import.
         // not preceded by . (property walk), a word char, or a quote (a dyn park's member
-        // STRING names the callee — it is data, not a binding reference)
-        const refdIn = (name, text) => new RegExp(`(?<![.\\w$"'])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text);
+        // STRING names the callee — it is data, not a binding reference); a spread
+        // `...getHeaders(token)` IS a reference — the dot before the name is the spread's
+        // ...and a whole identifier: `Section$loader` (a component closure's program name)
+        // is not a use of `Section`, and \b would say it is — `$` is an identifier char
+        const refdIn = (name, text) => new RegExp(`(?<![\\w$"'])(?:(?<=\\.\\.\\.)|(?<!\\.))${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w$])`).test(text);
         let machineText = progs.join(",\n");
         const included = new Set();
         // referenced TOP-LEVEL BINDINGS (const config values, arrow helpers) join the closure
@@ -1628,7 +2884,16 @@ function compile(src, preamble) {
             // KEPT: the browser machine runs them; dropping them would make the tiers diverge.
             // A non-Node-safe one fails the emit-time bundling loudly instead.
             .filter((n) => n.specifiers.length === 0 || n.specifiers.some((s) => refd(s.local.name)))
-            .map((n) => gen(n));
+            // a SLICED source (moduleCode { source, names, server }): the named exports the
+            // machine calls come from the slice — the module itself never loads on the gateway
+            .flatMap((n) => {
+            const e = Array.isArray(MODULE_CODE) ? MODULE_CODE.find((x) => typeof x !== "string" && x.source === n.source.value) : undefined;
+            if (!e)
+                return [gen(n)];
+            const used = n.specifiers.filter((sp) => refd(sp.local.name));
+            const fromSlice = used.filter((sp) => e.names.includes(importedName(sp))), others = used.filter((sp) => !fromSlice.includes(sp));
+            return [...(fromSlice.length ? [gen(t.importDeclaration(fromSlice, t.stringLiteral(e.server)))] : []), ...(others.length ? [gen(t.importDeclaration(others, n.source))] : [])];
+        });
         meta.serverCode = [
             ...keptImports,
             helpers.trimEnd(),
@@ -1639,6 +2904,11 @@ function compile(src, preamble) {
             DRIVER,
             `export const BUNDLE_HASH = ${JSON.stringify(hash)};`,
         ].filter(Boolean).join("\n") + "\n";
+    }
+    if (meta.programs.length) {
+        assertClosed("module", code, origGlobals);
+        if (meta.serverCode)
+            assertClosed("server module", meta.serverCode, origGlobals);
     }
     return { code, meta };
 }
@@ -1656,6 +2926,12 @@ function configure(opts = {}) {
     AUTO_DEREF = !!opts.autoDeref || AUTO_WRITEBACK; // a write through a handle must first materialize it
     TRACK_WRITES = !!opts.trackWrites;
     SOURCE_MAP = !!opts.sourceMap;
+    CLOSURES = !!opts.closures;
+    SYNC_CLOSURES = !!opts.syncClosures;
+    MODULE_CODE = opts.moduleCode === undefined ? true : opts.moduleCode;
+    SYNC_CALLS = !!opts.syncCalls;
+    SYNC_METHODS = !!opts.syncMethods;
+    cbCounter = 0; // generated names restart per compile: the same source compiles to the same bytes
     srcFile = opts.filename || "<tierless>";
     TIER_OF = { ...DEFAULT_RESOURCES, ...(opts.resources || {}) };
 }
@@ -1783,4 +3059,4 @@ function cliMain() {
 }
 if (require.main === module)
     cliMain();
-module.exports = { compile: compileModule, analyze, DEFAULT_RESOURCES };
+module.exports = { compile: compileModule, analyze, sliceModule, undeclared, DEFAULT_RESOURCES };

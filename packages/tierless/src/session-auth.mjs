@@ -18,7 +18,7 @@
 // A gateway restart self-heals: blobs die with the key, sockets reconnect, and the
 // page reseals from the jar.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { restResources } from "./adapt.mjs";
+import { restResources, coalesceGets } from "./adapt.mjs";
 import { SESSION_AUTH_HEADER, AUTH_FIELD } from "./adapt-session-auth.mjs";
 /** Apply set-cookie lines to a cookie request-header string: name=value pairs win,
  *  Max-Age<=0 / a past Expires / an empty value deletes. Attributes beyond liveness
@@ -48,8 +48,31 @@ export function mergeCookies(header, setCookies) {
     }
     return [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
 }
-export function cookieAuthority({ backendUrl, allowedOrigins, claimTtlMs = 30_000, fetchImpl, prebootPaths = [], now = Date.now }) {
+export function cookieAuthority({ backendUrl, allowedOrigins, claimTtlMs = 30_000, fetchImpl, prebootPaths = [], now = Date.now, coalescePaths = [] }) {
     const key = randomBytes(32); // per boot, shared with no one
+    const coalesced = (e) => (coalescePaths.length ? coalesceGets(e, coalescePaths) : e);
+    // ONE upstream fetcher for the whole authority. Building this per request — as an
+    // earlier cut did — gives the coalescer a fresh empty in-flight map every time, so it
+    // can never join anything: the bug only shows with two concurrent SESSIONS, which is
+    // why the unit probe (one wrapper, module scope) missed it.
+    //
+    // The captured Set-Cookie travels WITH the shared result, so a joiner adopts a
+    // rotation triggered by the request it joined — correct, since joining requires the
+    // same credential, and each caller still seals its own blob from it.
+    const fetchUpstream = coalesced(async (r) => {
+        const captured = [];
+        // capture set-cookie at the FETCH layer: restResources rightly drops it from the
+        // envelope (browsers never expose it to script), but rotation is exactly this signal
+        const capturing = async (...a) => {
+            const resp = await baseFetch(...a);
+            captured.push(...(resp.headers.getSetCookie?.() ?? []));
+            return resp;
+        };
+        // upstreamIdentity: the reply is deflated by the socket anyway — asking the backend
+        // for gzip would burn a gzip there and a gunzip here for a hop that is normally local
+        const env = await restResources(backendUrl, { envelopeErrors: true, fetchImpl: capturing, upstreamIdentity: true })(r);
+        return { env, captured };
+    });
     const allowed = new Set(allowedOrigins);
     const baseFetch = fetchImpl ?? ((...a) => fetch(...a));
     const seal = (payload) => {
@@ -83,16 +106,8 @@ export function cookieAuthority({ backendUrl, allowedOrigins, claimTtlMs = 30_00
         }
         if (cookie)
             headers.cookie = cookie;
-        // capture set-cookie at the FETCH layer: restResources rightly drops it from the
-        // envelope (browsers never expose it to script), but rotation is exactly this signal
-        const captured = [];
-        const capturing = async (...a) => {
-            const resp = await baseFetch(...a);
-            captured.push(...(resp.headers.getSetCookie?.() ?? []));
-            return resp;
-        };
-        const inner = restResources(backendUrl, { envelopeErrors: true, fetchImpl: capturing });
-        const env = await inner({ ...r, args: [path, data, { ...(reqOpts ?? {}), headers }] });
+        const { env: shared, captured } = await fetchUpstream({ ...r, args: [path, data, { ...(reqOpts ?? {}), headers }] });
+        const env = { ...shared }; // OWN copy: a coalesced joiner must not see another session's rotation field
         if (captured.length) {
             env[AUTH_FIELD] = {
                 blob: seal({ p: "session", c: mergeCookies(cookie, captured), iat: now() }),
@@ -151,11 +166,16 @@ export function cookieAuthority({ backendUrl, allowedOrigins, claimTtlMs = 30_00
     // The ws-upgrade "hello": seal the upgrade's cookie into a startup blob (reseal folded
     // into the handshake — no round trip) and pre-fetch the boot GETs with that cookie. Both
     // are per-call toggleable so a measured run can isolate each lever without a rebuild.
+    // `sealed: true` declares that THIS gateway mediates cookie authority even when the
+    // blob is null (no cookie at the upgrade — pre-login): the browser wrapper then skips
+    // the useless HTTP reseal and lets the in-band rotation deliver the first blob. A
+    // gateway with no authority sends sealed:false (attachTierless's default hello), which
+    // is what lets adapt-auto's auth:"auto" cost header-auth apps nothing.
     const hello = async (cookie, { auth = true, preboot = true } = {}) => {
         const blob = auth && cookie ? seal({ p: "session", c: cookie, iat: now() }) : null;
         if (!preboot || !cookie || !prebootPaths.length)
-            return { blob };
-        const inner = restResources(backendUrl, { envelopeErrors: true, fetchImpl: baseFetch });
+            return { blob, sealed: auth };
+        const inner = restResources(backendUrl, { envelopeErrors: true, fetchImpl: baseFetch, upstreamIdentity: true });
         const pb = {};
         await Promise.all(prebootPaths.map(async (path) => {
             try {
@@ -163,7 +183,7 @@ export function cookieAuthority({ backendUrl, allowedOrigins, claimTtlMs = 30_00
             }
             catch { /* a preboot GET that fails just isn't offered — the app fetches it normally */ }
         }));
-        return { blob, preboot: pb };
+        return { blob, sealed: auth, preboot: pb };
     };
     return { exec, handleHttp, hello };
 }

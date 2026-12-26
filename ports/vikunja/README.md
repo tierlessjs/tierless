@@ -14,8 +14,8 @@ app-owned frame before host machinery.
 
 ## The diff to their app
 
-    patches/0005-tierless-axios-adapter.patch   fetcher.ts: +14 lines (the adapter, Node-guarded)
-    patches/0006-compile-services.patch         vite.config.ts: +2 lines (plugin entry)
+    patches/0005-tierless-axios-adapter.patch   fetcher.ts +14, main.ts +5 (the adapter; session preconnect at bootstrap)
+    patches/0006-compile-services.patch         vite.config.ts: +10 lines (2 code: import + compile:'auto' plugin entry)
     patches/0007-session-twins.patch            2 new files (~50 lines): the audited twin list
 
 plus `pnpm add tierless` (a dependency install, not a diff). What the patches do:
@@ -26,8 +26,13 @@ plus `pnpm add tierless` (a dependency install, not a diff). What the patches do
    can honor (blob/stream responses, FormData/Blob bodies, progress callbacks) fall
    through to axios's own XHR adapter, decided per request by declared semantics plus
    an ownership scan, never by serialization failure alone.
-2. **The plugin line** names `src/services/abstractService.ts` and three store files
-   for compilation. The service HTTP methods (getAll/get/create/update/delete...)
+2. **The plugin line** sets `compile: 'auto'`: eligibility is the compiler's verdict
+   over every candidate module — 17 modules / 60 programs on this app (the build
+   writes what compiled and why to `dist-tierless/tierless.compile-coverage.json`;
+   a copy is committed at `results/compile-coverage-auto.json`). Acceptance: their
+   full suite scores identically to the stock exclusion set on both the old 4-file
+   hand list and auto (COMPILING.md records the four tierless defects the widening
+   surfaced, all fixed with probes). The service HTTP methods (getAll/get/create/update/delete...)
    become serializable state machines; all ~40 service classes inherit them, so every
    service call site in the app can park at the session socket. Compiled STORE
    functions suspend on method calls (dynamic call parks), so a store chain can
@@ -72,12 +77,14 @@ The report pairs tests by id, drops pairs that don't pass in BOTH arms (listed,
 never silent), and states its byte provenance. Both arms' JSONL is committed under
 `results/truth-*.jsonl`, so the report reruns without the two ~9-minute suite runs.
 
-Measured 2026-07-07 (196/196 pass parity; 186 pairs touch the session):
+Measured 2026-07-17 on the `compile: 'auto'` build (195 pass-parity pairs — the
+3 stock exclusions plus one single-run flake the report lists; all 195 pairs
+touch the port):
 
-    suite-wide      31.5 MB -> 27.5 MB   (13% less IO)
-                    6,229  -> 5,259 round trips   (16% fewer)
-    per test        median 35% fewer bytes · 22% fewer trips (covered subset)
-    best case       236 KB -> 18 KB, 112 -> 13 trips (comment-pagination spec:
+    suite-wide      31.2 MB -> 26.9 MB   (14% less IO)
+                    6,181  -> 5,432 round trips   (12% fewer)
+    per test        median 34% fewer bytes · 17% fewer trips (covered subset)
+    best case       240 KB -> 18 KB, 117 -> 14 trips (comment-pagination spec:
                     the per-comment avatar refetch antipattern collapses)
 
 No batching is in those numbers: there, every service call was its own crossing.
@@ -95,14 +102,15 @@ itself — same build, one variable per pair:
   per-element results, errors shaped exactly as a lone call's. Safe by
   construction: only requests already in flight together merge.
 
-  Measured 2026-07-09 (results/truth-batch-*.jsonl; 195/195 pass parity both
-  arms): session ws frames 1,094 -> 834 out and 1,076 -> 805 in (24% fewer),
-  and NO test sent more frames. TCP-true ws bytes only 1% less — the win is
-  frame count, not bytes (deflate already amortizes payload repetition). Wall
-  time parity at RTT 0 and at RTT 20 (results/rtt20-batch-*.jsonl, per-test
-  median delta −3 ms): the one-timer-turn hold costs nothing measurable, and
-  concurrent crossings already overlapped their RTTs, so fewer frames does not
-  mean fewer round-trip waits.
+  Measured 2026-07-17 on the `compile: 'auto'` build (results/truth-batch-*
+  .jsonl; 194 shared passed pairs): session ws frames 1,326 -> 1,058 out and
+  1,300 -> 1,039 in (20% fewer each), and NO test sent more frames. TCP-true
+  ws bytes only 0.4% less — the win is frame count, not bytes (deflate already
+  amortizes payload repetition). Wall time parity at RTT 0 and at RTT 20
+  (results/rtt20-batch-*.jsonl, 195 shared passed, per-test median delta
+  0 ms): the one-timer-turn hold costs nothing measurable, and concurrent
+  crossings already overlapped their RTTs, so fewer frames does not mean
+  fewer round-trip waits.
 
   Verdict: neutral on every metric this suite prices — DEFAULT OFF
   (`__TIERLESS_EXEC_BATCH__` page global / `TIERLESS_EXEC_BATCH=1` suite env
@@ -114,25 +122,47 @@ itself — same build, one variable per pair:
 `TIERLESS_RTT_MS=20 node ports/vikunja/suite.mts [--baseline]` routes the browser
 through TCP delay relays (TCP_NODELAY set — Nagle + delayed ACK otherwise reads as
 ~40 ms per small ws frame and once masqueraded as a ported regression). RTT 20 ms
-models residential latency; TIERLESS_BPS adds link bandwidth (1 Gbps: measured zero
-effect at this app's payload sizes, results/rtt20-bps1g-*.jsonl).
+models residential latency; TIERLESS_BPS adds link bandwidth (1 Gbps, re-measured
+2026-07-17: arm deltas within ±0.3 min in OPPOSITE directions — no consistent
+effect at this app's payload sizes, results/rtt20-bps1g-*.jsonl). That run predates three
+relay changes: the cap was per connection (now one shared link), per-chunk timers
+could reorder a stream once delays differed (now one ordered queue per direction), and
+the link had no TCP sender (now handshake, slow start and idle restart). Not re-run.
 
-Measured 2026-07-07 (results/rtt20-*.jsonl; full parity, exclusions identical on
-stock): wall clock 8.5 -> 8.3 min with the locked profile shipping the app's ONE
-stable chain and session twins serving it (results/rtt20-chains-ported.jsonl).
-The network-wait decomposition (dur@RTT20 minus a PLAIN unshaped floor run,
-results/floor-*.jsonl — wire-truth runs are NOT valid floors, their counting
-relay inflates request-heavy tests): TOTAL network wait 77.0s stock vs 77.5s
-ported — parity within single-run noise — with the per-test MEDIAN 471 -> 421 ms
-(11% less). The pool is 15% of suite wall time at 20 ms RTT: the ceiling any
-flow rewrite has to work with.
+Measured 2026-07-17 on the `compile: 'auto'` build, three runs per arm with
+per-test medians (results/rtt20-{baseline,ported}*.jsonl; single runs on heavy
+tests swing by seconds, so no single-run number below). Direct per-test
+comparison at RTT 20, ported vs stock: **median −0 ms** (quartiles −62/0/+40),
+suite total −1.6 s — parity. The locked profile shipping the app's ONE stable
+chain measures the same (results/rtt20-chains-ported.jsonl, median +22 ms vs
+plain ported).
 
-The chain itself, measured with repetition (5 runs/arm, medians): the migrating
-test folds one crossing (wsOut 7 -> 6) and saves 52 ms; non-migrating tests are
-unchanged. One RTT per chain occurrence, linear in RTT — real, small at
-residential latency, and the census is honest: their suite has exactly one stable
-chain (project$toggleSavedFilterFavorite), found only once trajectory stats were
-conditioned on the run's ENTRY (a shared touch site had drowned it).
+That parity is one patch line deep: without `configureTierless({preconnect:
+true})` in main.ts (now part of patch 0005), the same comparison reads median
++35 ms, total +4.6 s — one to two RTTs per test, the fresh page's TCP +
+ws-upgrade handshake landing on the first service call's critical path, which
+stock never pays (its first XHR reuses the pool afterwards). Preconnect folds
+the handshake into app bootstrap, where it overlaps asset loading
+(results/rtt20-preconnect-r*.jsonl vs rtt20-ported*/rtt20-batch-off).
+
+Floor-subtracted "network wait" (dur@RTT20 minus an unshaped floor run,
+results/floor-*.jsonl) is only valid where the workload is latency-STABLE: 36
+of 189 tests change their request COUNT with timing — comment-pagination stock
+issues 117 requests at 0 ms but 15 at RTT 20 (the avatar-refetch storm is
+latency-gated), while the ported arm issues 9 at every latency — so
+subtracting floors there compares different workloads (in one single-run cut
+it read as 30 s of phantom ported wait; in another, as parity). Over the 153
+latency-stable tests, medians of 3: network wait stock 55.3 s total / 379 ms
+median vs ported 59.6 s / 389 ms — the same near-parity as the direct
+comparison, before preconnect.
+
+The census, re-run on the widened auto surface (7,615 trace records, 6,493/6,493
+complete runs, 36 sites): their suite still has exactly ONE stable chain —
+project$toggleSavedFilterFavorite > getM, stability 100% — and the profile folds
+it as before (5-run medians on the 2026-07-07 hand-list build measured the fold
+at 52 ms per occurrence, wsOut 7 -> 6; same chain, same machine code). The RTT tail above is a DIFFERENT structure the
+method-boundary profile cannot ship — sequential parks INSIDE one method's run —
+and this decomposition is what prices that open §6 item.
 
 ## Correctness — their own suite as the judge
 
@@ -140,7 +170,38 @@ Full suite, stock and ported arms run identically: **196 pass on both, and the 3
 failures are the same 3 tests in both arms** — the two drag-to-project specs that
 upstream's own CI retries for (`retries: process.env.CI ? 2 : 0`; both pass in
 isolation on both builds), and the OpenID login that needs the Dex container their
-CI boots. Nothing fails on the ported build that passes on stock.
+CI boots. Nothing fails on the ported build that passes on stock. Re-verified
+2026-07-17 on the `compile: 'auto'` surface (17 modules / 59 programs): same 196
+passing, same 3 exclusions. The four additional tierless defects the widening
+surfaced — and fixed — are recorded in COMPILING.md.
+
+**Re-verified 2026-11-14** on the framework as it stands after the Keycloak work (module
+code by name, slices, sibling calls, views by content): 90 app modules considered, 17
+compiled, 60 programs, 18 machine bundles, all of which load in Node. The whole suite, once
+per run kind: nothing migrating 195 pass (the 3 exclusions plus `task/overview.spec.ts:120`,
+which then passed 3 of 3 alone); profiling 196; migrating on the locked profile 196, the
+same 3 exclusions. The migrating run made 3 migrated crossings in 199 tests — the one
+chain, `project$toggleSavedFilterFavorite` — beside 1,123 fetched requests, so this suite
+still gives migration nothing to shorten and was not timed again.
+
+The run found two tierless defects, both fixed with probes:
+
+- A slice (docs/migrate-arm.md) carried a module-level `new AvatarService()` to the
+  gateway, where it read `window`, and the whole machine bundle failed to load. A slice now
+  takes only module code that does nothing when loaded; a bundle that still fails to load
+  is skipped, and the gateway answers a stack it holds no program for with `refused`, so
+  the run goes on in the browser.
+- On a profile run every compiled call waited for the profile download before it started
+  (COMPILING.md). `user/email-confirmation.spec.ts:42` failed with 412 in every migrating
+  run. Calls now start at once and only a migrate decision waits.
+
+`email-confirmation.spec.ts:42` and `:104` remain a race, and the one place the port
+changes a test's odds. The test writes the confirm token after `load` (8 to 100 ms after,
+median 54) and counts on Login having read storage already. Login reads it once the boot
+request returns: 13 ms after `load` on stock, 15 ms on the port, 19 ms on the port with a
+profile (medians of 20). When the write wins, the first page posts the token and the reload
+posts it again. A step-logging copy of `:42`, 20 runs each: 0 failures on stock, 1 on the
+port, 4 on the port with a profile.
 
 The suite caught four real boundary defects on the way, each fixed in tierless
 rather than worked around: the interceptor chain must run browser-side (backend

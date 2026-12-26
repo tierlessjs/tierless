@@ -26,6 +26,22 @@ export interface RestResourcesOpts {
      *  semantics themselves (the axios adapter honors validateStatus) need status,
      *  headers, and error body intact. Default false: workflow code sees a throw. */
     envelopeErrors?: boolean;
+    /** GATEWAY-SIDE: ask the upstream for `identity` instead of letting fetch negotiate
+     *  gzip. The session socket deflates every reply anyway (permessage-deflate), so
+     *  upstream compression is pure recompression: the backend gzips and the gateway
+     *  immediately gunzips, burning CPU in BOTH processes to shrink a hop that is
+     *  normally localhost or same-VPC. Measured on an 8.9 MB JSON reply: 46 ms backend
+     *  gzip + 147 ms gateway gunzip, for bytes that never reach the browser in that
+     *  form. The trade is real and stated: the upstream hop carries the full body
+     *  uncompressed, so leave this OFF when the gateway is far from the backend.
+     *  A caller's own accept-encoding header always wins. */
+    upstreamIdentity?: boolean;
+    /** Called with (path, responseHeaders) the moment a reply's HEADERS arrive — before its
+     *  body is read. The browse advisory classifies here: waiting for the body meant a big
+     *  reply was classified only after it had fully downloaded, and on n8n three more
+     *  sessions issued their own request during that 24.8 s. Never throws into the request:
+     *  a classifier is advisory. */
+    onHeaders?: (path: string, headers: Headers) => void;
 }
 /** An Exec servicing `api.get(path)` / `api.post(path, body)` — and per-request headers
  *  via `api.get(path, undefined, {headers})` — against a real REST base URL.
@@ -73,4 +89,26 @@ export declare function crossHttpRequest(instance: {
     };
 } | null | undefined, req: ResourceRequest): ResourceRequest | null | Promise<ResourceRequest | null>;
 export declare function httpResources(instance: Record<string, unknown>): Exec;
-export declare function restResources(baseUrl: string, { token, headers, fetchImpl, envelopeErrors }?: RestResourcesOpts): Exec;
+/** GATEWAY REQUEST COALESCING (nginx proxy_cache_lock / Varnish request coalescing).
+ *  While an `api.get` for the same (path, principal) is in flight, later callers JOIN it
+ *  instead of issuing their own — the one case a cache structurally cannot cover, because
+ *  at the moment the duplicates are issued there is nothing cached yet.
+ *
+ *  Measured on n8n: three page sessions cold-fetch the same 12.4 MB endpoint within one
+ *  response window, and the backend serving them concurrently takes 14-21 s EACH (~50 s
+ *  in one 10-test spec) where a single uncontended fetch is ~200 ms.
+ *
+ *  `paths` is an ALLOW-LIST, not a switch, because the safety condition is per endpoint:
+ *  the response must depend on the path and the credential ONLY. An endpoint that varies
+ *  on some other request header (a real `Vary:`) must never be coalesced, and joiners are
+ *  chosen before any response exists, so Vary cannot be honored after the fact. Naming the
+ *  endpoints keeps that judgement explicit and auditable per deployment — the same shape
+ *  as the gateway's preboot path list. Query strings distinguish resources, so matching is
+ *  on the path before `?` while the join key keeps the full path.
+ *
+ *  Each joiner gets its OWN shallow copy of the envelope, so per-session mutation (the
+ *  cookie-authority rotation field) stays private. Wrap the exec that sees the RESOLVED
+ *  credential (inside cookieAuthority, not above it: a sealed blob is re-randomized per
+ *  session and would never match). */
+export declare function coalesceGets(inner: Exec, paths: Iterable<string>): Exec;
+export declare function restResources(baseUrl: string, { token, headers, fetchImpl, envelopeErrors, upstreamIdentity, onHeaders }?: RestResourcesOpts): Exec;

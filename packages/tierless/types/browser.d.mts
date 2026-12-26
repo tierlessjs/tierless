@@ -23,8 +23,15 @@ export interface ConnectOpts {
      *  method-boundary §6 rule — chains migrate, everything else keeps the fetch arm. */
     profileUrl?: string;
 }
+/** Why a session socket cannot serve a crossing, "" if it can. The two failures are NOT
+ *  interchangeable: "never-opened" means nothing was ever sent, so any request may be
+ *  reissued over plain HTTP; "dropped" means the socket lived, so an in-flight request may
+ *  already have been applied upstream and only an idempotent one may be retried. */
+export type DownReason = "" | "never-opened" | "dropped";
 export interface Connection {
     ready: Promise<void>;
+    /** Why crossings on this connection cannot succeed, "" while it is healthy. */
+    downReason(): DownReason;
     register(module: string, bundle: Bundle): Host;
     /** Start entry(...args) on the SERVER; bounces back here are serviced by `exec`. */
     call(entry: string, args?: unknown[], module?: string): Promise<unknown>;
@@ -39,7 +46,7 @@ export interface Connection {
             fn: string;
             pc: number;
             entry?: string;
-        }) => boolean;
+        }) => boolean | Promise<boolean>;
     }): Promise<unknown>;
     /** ONE resource request executed on the SERVER over this session — no machine, no
      *  frame: the fetch-arm crossing as a first-class op (host.mts execOver). The
@@ -58,11 +65,19 @@ export declare function connect({ url, protocols, exec, bundle, tier, heap, trac
  *  `axiosAdapter({ exec: sessionExec(), ... })`. Lazy: the socket opens on first use
  *  (or at configureTierless({ preconnect }) time), each call awaits readiness. */
 export declare function sessionExec(): Exec;
+/** Called whenever the gateway declares more browser-side paths DURING a session, not just
+ *  in the hello. Registered before the socket opens; survives reconnects. */
+export declare function onSessionBrowse(cb: (paths: string[]) => void): void;
 /** The shared connection's ws "hello" (sealed blob + preboot GETs). The I/O-bottom auth
  *  wrapper (cookieSessionAuth) takes this so the startup blob rides the upgrade instead of
  *  a reseal round trip, and the preboot map seeds its join buffer. Materializes the shared
  *  connection (opens the socket), same as sessionExec — pair them behind one preconnect. */
 export declare function sessionHello(): Promise<import("./adapt-session-auth.mjs").SessionHello>;
+/** Why the shared session socket cannot serve a crossing, "" if it can (or if no
+ *  connection has been materialized). Read by adapt-auto to degrade to the browser's own
+ *  fetch — the transport is an optimization, so an unreachable gateway must cost stock
+ *  behavior, not the app. Never materializes a connection. */
+export declare function sessionDown(): DownReason;
 export declare function configureTierless(opts: ConnectOpts & {
     preconnect?: boolean;
 }): void;
@@ -81,5 +96,5 @@ export declare function bindMethods(bundle: Bundle & {
         fn: string;
         pc: number;
         entry?: string;
-    }) => boolean;
+    }) => boolean | Promise<boolean>;
 }): void;

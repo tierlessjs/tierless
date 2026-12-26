@@ -12,8 +12,10 @@
 // The host is STATELESS per message — the continuation carries all session state — so any
 // number of sessions can be in flight on one peer concurrently; the transport's
 // correlation ids keep their bounces apart.
-import { makePump, initialStack } from "./runtime.mjs";
+import { makePump, initialStack, hydrateViews, twinDelta, viewDelta } from "./runtime.mjs";
+import { isCompiledFn, applyDeltas } from "./graph.mjs";
 import { encodeWireBinary, decodeWireBinary, encodeArgs, decodeArgs } from "./wire-binary.mjs";
+import { RawJsonBody, RAW_TEXT } from "./transport.mjs";
 import { makeRecorder, decide, siteKey, argFeatures } from "./trace.mjs";
 import { DEREF_TIER, usesHeap } from "./coherence.mjs";
 const isRecorder = (t) => typeof t.ship === "function";
@@ -26,13 +28,18 @@ const isRecorder = (t) => typeof t.ship === "function";
 // wire anyway. NOT a serializability test: that is a codec capability, changes with the
 // codec, and can't see semantic pins at all. Depth-limited: pathological values pin
 // (fail closed), never hang.
-function ownsValues(v, depth = 0) {
+// `stubsOk`: a compiled sync closure (graph.mts isCompiledFn) is a VALUE the codec ships
+// with its caps, so inside a migrating stack it owns nothing; a resource REQUEST's args
+// still pin on it — a foreign exec can't run it.
+function ownsValues(v, depth = 0, stubsOk = false) {
     if (depth > 6)
         return true;
     if (v === null || v === undefined)
         return false;
     const t = typeof v;
-    if (t === "function" || t === "symbol")
+    if (t === "function")
+        return !(stubsOk && isCompiledFn(v));
+    if (t === "symbol")
         return true;
     if (t !== "object")
         return false;
@@ -43,14 +50,14 @@ function ownsValues(v, depth = 0) {
     if (v instanceof Date || v instanceof Uint8Array)
         return false;
     if (Array.isArray(v))
-        return v.some((x) => ownsValues(x, depth + 1));
+        return v.some((x) => ownsValues(x, depth + 1, stubsOk));
     // the graph codec descends Maps and Sets, so owned values hide in them too
     // (Object.values sees neither); Map KEYS cross as well
     if (v instanceof Map)
-        return [...v.entries()].some(([k, x]) => ownsValues(k, depth + 1) || ownsValues(x, depth + 1));
+        return [...v.entries()].some(([k, x]) => ownsValues(k, depth + 1, stubsOk) || ownsValues(x, depth + 1, stubsOk));
     if (v instanceof Set)
-        return [...v].some((x) => ownsValues(x, depth + 1));
-    return Object.values(v).some((x) => ownsValues(x, depth + 1)); // own enumerable props — what crosses; prototypes stay home like axios's JSON pass
+        return [...v].some((x) => ownsValues(x, depth + 1, stubsOk));
+    return Object.values(v).some((x) => ownsValues(x, depth + 1, stubsOk)); // own enumerable props — what crosses; prototypes stay home like axios's JSON pass
 }
 // The migrate arm's §5 excision predicate (docs/migrate-arm.md): consulted per VALUE while
 // the codec walks a shipping stack. Containers return false — the walk descends and each
@@ -58,9 +65,9 @@ function ownsValues(v, depth = 0) {
 // Prototyped instances excise as units even when their data would serialize: crossing
 // structurally would hand back a prototype-stripped copy, and a later segment that touches
 // the slot must see the SAME object (the stop rule guarantees that touch happens at home).
-function ownedUnit(v) {
+export function ownedUnit(v) {
     if (typeof v === "function")
-        return true;
+        return !isCompiledFn(v);
     if (v === null || typeof v !== "object")
         return false;
     if (Array.isArray(v) || v instanceof Map || v instanceof Set)
@@ -70,21 +77,35 @@ function ownedUnit(v) {
     const proto = Object.getPrototypeOf(v);
     if (proto !== Object.prototype && proto !== null)
         return true;
-    return ownsValues(v);
+    return ownsValues(v, 0, true);
 }
 let nextSid = 1;
-export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence: coherenceIn, twins, placement }) {
+const TE = new TextEncoder();
+const TD = new TextDecoder();
+export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence: coherenceIn, twins, placement, threshold, content, onPark }) {
     const placeProfile = placement?.profile ?? null;
     const placeMode = placement?.mode ?? "trajectory";
     const placeStability = placement?.stability ?? 0.9;
     const pump = makePump(bundle, { twins });
+    // a shipped closure invoked natively off its tier runs its program through the pump's
+    // synchronous runner (runtime.mts runSync)
+    const programs = (name) => (bundle.PROGRAMS[name] ? (caps, args) => pump.runSync(name, [caps, ...args]) : undefined);
+    const dopts = { programs, ...(content ? { content } : {}) };
     const coherence = coherenceIn && usesHeap(bundle) ? coherenceIn : undefined; // per-bundle gate (see MakeHostOpts.coherence)
     const ownsBase = owns || ((t) => t === tier);
     // The host also owns the heap pseudo-tiers ("@deref"/"@writeback"): a handle read or a
     // mutation's propagation is serviced HERE (this tier), never migrated.
     const ownsHere = coherence ? ((t) => ownsBase(t) || coherence.owns(t)) : ownsBase;
-    const encOpts = (sid) => (coherence ? coherence.encodeOpts(sid) : {});
+    const encOpts = (sid) => ({ ...(coherence ? coherence.encodeOpts(sid) : {}), ...(content ? { content } : {}) });
+    // pricing a migrate (drive, below) encodes a frame that may never ship: it reads what the
+    // peer holds by content and records nothing — the frame that ships does
+    const priceOpts = (sid) => ({ ...encOpts(sid), ...(content ? { content: { store: content.store, peer: { has: (h) => content.peer.has(h), add: () => { } } } } : {}) });
     const rec = trace ? (isRecorder(trace) ? trace : makeRecorder(trace)) : null;
+    // programs the peer refused to run (runLocal): a stack through any of them is not offered
+    // again (a machine that did not load there lacks all of its module's programs; each is
+    // learned from at most one refused crossing)
+    const refusedFns = new Set();
+    const refusedStack = (st) => refusedFns.size > 0 && st.some((f) => refusedFns.has(f.fn));
     // The exec the pump runs, bound to the peer the current message rides: an "@deref" is a
     // coherent fetch back over `peer` on a cache miss; an "@writeback" proposes the mutated
     // snapshot to its owner over `peer` under an optimistic CAS. Every other owned resource
@@ -125,16 +146,19 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
     // The continuation is about to cross: the recorder bumps the stack-carried counters,
     // encodes, and records the site with the REAL shipped bytes. The shipped host always
     // migrates today; a §6 driver records its actual choice itself.
-    const ship = (sid, res) => rec ? rec.ship(res.stack, res.request, () => encodeWireBinary(res.stack, res.request, encOpts(sid)), "migrate")
-        : encodeWireBinary(res.stack, res.request, encOpts(sid));
+    const ship = (sid, res, deltas) => rec ? rec.ship(res.stack, res.request, () => encodeWireBinary(res.stack, res.request, { ...encOpts(sid), deltas }), "migrate")
+        : encodeWireBinary(res.stack, res.request, { ...encOpts(sid), deltas });
+    // the writes a step made to views of the peer's objects (runtime.mts viewDelta): they
+    // ride the reply's graph and land on the live objects as the peer decodes it
+    const viewDeltas = (views) => views.map(viewDelta).filter((d) => d !== null);
     // Interpret a peer reply: done -> final value; suspend -> pump the migrated stack here
     // (which may end done, or park at another foreign resource for the caller to bounce).
     async function settle(peer, { obj: reply, bin }) {
-        if (reply.type === "error")
-            throw new Error(reply.message);
+        if (reply.type === "error" || reply.type === "refused")
+            throw new Error(reply.message); // the drive path has no fetch arm to fall back on
         if (reply.type === "done")
             return { done: true, value: reply.value };
-        const { stack, request } = decodeWireBinary(bin);
+        const { stack, request } = decodeWireBinary(bin, dopts);
         return runPump(peer, stack, request); // a "suspend" reply's bin always decodes to what the sender's PumpResult shipped — a real continuation stack + ResourceRequest
     }
     // Bounce a local result with the peer until the session completes: every time the
@@ -155,8 +179,10 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
             let fetchIt = false;
             if (placeProfile && req.op === "resource") {
                 const top = cur.stack[cur.stack.length - 1];
-                wire = encodeWireBinary(cur.stack, req, encOpts(sid));
+                wire = encodeWireBinary(cur.stack, req, priceOpts(sid));
                 fetchIt = decide(wire.length, siteKey(top.fn, top.pc, req.name), placeProfile, { mode: placeMode, stability: placeStability, argFeatures: argFeatures(req.args) }).choice === "fetch";
+                if (content)
+                    wire = null; // priced read-only: the migrate branch encodes the frame it ships
             }
             if (fetchIt) {
                 // the fetch arm: pull only (name, args) over the peer, resume the stack HERE with
@@ -194,19 +220,37 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
         // correctness"): the home tier applies them to the live instances before the
         // awaiting code resumes — read-your-writes without an extra crossing
         const twinDeltas = [];
-        const sink = twins ? { twinDelta: (d) => twinDeltas.push(d) } : undefined;
-        const carry = () => (twinDeltas.length ? { twinDeltas } : {});
+        const sink = { twinDelta: (d) => twinDeltas.push(d) };
+        // borrowed members with a twin here become the twin (hydrateViews); their changes
+        // are diffed once, at the reply, since plain code may have called them anywhere.
+        // Value twins (a shipped closure's instance) are tracked the same way, twins registry or not.
+        const { twins: wet, views } = hydrateViews(stack, twins ?? (() => undefined));
+        const carry = () => {
+            for (const { twin, where, pre } of wet.splice(0)) {
+                const d = twinDelta(pre, twin, where);
+                if (d)
+                    twinDeltas.push(d);
+            }
+            return twinDeltas.length ? { twinDeltas } : {};
+        };
+        // a done or error reply has no stack to ship: the views' writes ride a graph of their own
+        const binOf = (deltas) => (deltas.length ? { bin: encodeWireBinary([], null, { ...encOpts(sid), deltas }) } : {});
         try {
             const res = await runPump(peer, stack, incoming, sink);
+            const deltas = viewDeltas(views);
             if (res.done)
-                return { obj: { type: "done", value: res.value, ...carry() } };
-            return { obj: { type: "suspend", ...carry() }, bin: ship(sid, res) };
+                return { obj: { type: "done", value: res.value, ...carry() }, ...binOf(deltas) };
+            if (onPark && res.request.op === "home") {
+                const t = res.stack[res.stack.length - 1];
+                onPark({ fn: t.fn, pc: t.pc, name: res.request.name, tier: res.request.tier, stack: res.stack.map((f) => f.fn + "@" + f.pc) });
+            }
+            return { obj: { type: "suspend", ...carry() }, bin: ship(sid, res, deltas) };
         }
         catch (e) {
             rec?.end(flag, "error");
             // error replies carry twin deltas too: mutations made before an uncaught throw
             // are real (plain JS keeps them) and the home instances must converge
-            return { obj: { type: "error", message: String((e && e.message) || e), ...carry() } };
+            return { obj: { type: "error", message: String((e && e.message) || e), ...carry() }, ...binOf(viewDeltas(views)) };
         }
     }
     const newSid = () => tier + "#" + nextSid++; // starter-side unique; tiers differ, so two starters on one socket can't collide
@@ -273,6 +317,8 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
             // §5 mini-heap for the MIGRATE arm: excised locals park here while the stack is away
             // and resolve back by identity when it returns. Scoped to this run — nothing leaks.
             let heapTier = null;
+            let views = []; // views of the peer's objects the stack brought back (hydrateViews)
+            let refused = false; // the peer could not run this stack (reply "refused"): the rest of the run stays here
             for (;;) {
                 const c = carry;
                 carry = null;
@@ -283,7 +329,18 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
                     return "error" in c ? (() => { throw c.error; })() : c.value; return localExec(r); };
                 const s = stack;
                 const onceExec = !rec ? onceBase : async (r) => { const v = await onceBase(r); rec.res(s, r, v); return v; };
-                const res = await pump(stack, ownsHere, onceExec, request);
+                // a borrowed service's call (caps.adminClient.x.m()) is a migrate point too: the
+                // same per-site decision as a resource park, asked by the pump at the dyn park.
+                // It is also a TOUCH a profiling run must record (unsized: it hasn't settled), or
+                // a profile could never learn that such calls chain — profiling runs have no
+                // migrate callback, so the hook is live whenever either is.
+                const offer = migrate || rec ? (r, migratable = true) => {
+                    const t = stack[stack.length - 1];
+                    const req = { op: "resource", tier: "peer", name: r.name, args: r.args };
+                    rec?.res(stack, req, undefined, -1);
+                    return migratable && migrate && !refused && !refusedStack(stack) ? migrate(req, { fn: t.fn, pc: t.pc, entry }) : false;
+                } : undefined;
+                const res = await pump(stack, ownsHere, onceExec, request, undefined, offer);
                 if (res.done) {
                     rec?.end(flag, "done");
                     return res.value;
@@ -332,36 +389,58 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
                 // can serve. Errors the compiled code catches unwind over there; only uncaught
                 // ones surface here, exactly as they would have escaped the local pump.
                 const top = stack[stack.length - 1];
-                if (!parked || (migrate && migrate(parked, { fn: top.fn, pc: top.pc, entry }))) {
+                if (!parked || (migrate && !refused && !refusedStack(stack) && await migrate(parked, { fn: top.fn, pc: top.pc, entry }))) {
                     if (!heapTier) {
                         const objs = new Map();
                         let n = 0;
                         heapTier = { id: tier, heapPut: (v) => { const k = "l" + n++; objs.set(k, v); return k; }, heapGet: (hid) => objs.get(hid) };
                     }
-                    const enc = () => encodeWireBinary(stack, req, { tier: heapTier, excise: ownedUnit });
+                    // the stack may hold views of the PEER's objects from an earlier round: their
+                    // writes here ride along (viewDeltas)
+                    const enc = () => encodeWireBinary(stack, req, { tier: heapTier, excise: ownedUnit, ...(threshold ? { threshold } : {}), ...(content ? { content } : {}), deltas: viewDeltas(views) });
                     const reply = await peer.request({ type: "resume", sid, ...meta }, rec ? rec.ship(stack, req, enc, "migrate") : enc());
-                    // twin write-back (docs/migrate-arm.md "twins and correctness"): apply the
-                    // fields the session twins mutated to OUR live instances BEFORE the awaiting
-                    // code resumes — it reads its writes exactly as if the method ran at home.
-                    // Applied on ERROR replies too: mutations made before an uncaught throw are
-                    // real, exactly as they would be had the method run here.
-                    for (const d of reply.obj.twinDeltas ?? []) {
-                        if (d.owner !== tier)
-                            continue;
-                        const live = heapTier.heapGet(d.id);
-                        if (live && typeof live === "object") {
-                            Object.assign(live, d.fields);
-                            for (const k of d.gone ?? [])
-                                delete live[k];
+                    // write-back (docs/migrate-arm.md "twins and correctness", "writable views"):
+                    // the fields the session twins and the views mutated land on OUR live objects
+                    // BEFORE the awaiting code resumes — it reads its writes exactly as if the code
+                    // ran at home. On ERROR replies too: mutations made before an uncaught throw
+                    // are real, exactly as they would be had the code run here. Twin deltas ride
+                    // the JSON header; view deltas the graph (decoding applies them).
+                    // REFUSED: the peer holds no program for a frame (its machine did not load there).
+                    // Nothing ran. The stack is still ours — this run continues on the fetch arm, and
+                    // later runs don't offer stacks through these programs again.
+                    if (reply.obj.type === "refused") {
+                        for (const f of stack)
+                            refusedFns.add(f.fn);
+                        if (!parked && request.tier !== "peer")
+                            throw new Error(reply.obj.message); // a §5 home park can only continue where the handle lives
+                        if (!refused)
+                            console.warn(reply.obj.message + " — continuing here");
+                        refused = true;
+                        // an offered call (tier "peer"): the pump re-dispatches it on the live local
+                        // object (its incoming park); a resource park: fetch the value instead
+                        if (parked) {
+                            try {
+                                carry = { value: await execOver(peer, req, meta) };
+                            }
+                            catch (e) {
+                                carry = { error: e };
+                            }
                         }
+                        continue;
+                    }
+                    applyDeltas(heapTier, reply.obj.twinDeltas ?? []);
+                    if (reply.obj.type !== "suspend") {
+                        if (reply.bin)
+                            decodeWireBinary(reply.bin, { ...dopts, tier: heapTier });
                     }
                     if (reply.obj.type === "error")
                         throw new Error(reply.obj.message);
                     if (reply.obj.type === "done")
                         return reply.obj.value;
-                    const back = decodeWireBinary(reply.bin, { tier: heapTier });
+                    const back = decodeWireBinary(reply.bin, { ...dopts, tier: heapTier });
                     stack = back.stack;
                     request = back.request; // op:"home" -> pump steps on from ret; a browser-owned resource -> pump services it here
+                    views = hydrateViews(stack, twins ?? (() => undefined)).views;
                     continue;
                 }
                 try {
@@ -375,18 +454,26 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
         // The answering half, exposed as plain handlers so a dispatcher can route by meta.
         // A missing payload sid (an older peer) falls back to the connection-lifetime scope "".
         handleStart: (payload, bin, peer) => {
-            const stack = initialStack(payload.entry, decodeArgs(bin));
+            const stack = initialStack(payload.entry, decodeArgs(bin, dopts));
             if (rec && typeof payload.__trace === "string")
                 rec.stamp(stack, payload.__trace);
             return step(peer, (payload && payload.sid) || "", stack, null);
         },
-        handleResume: (payload, bin, peer) => { const { stack, request } = decodeWireBinary(bin); return step(peer, (payload && payload.sid) || "", stack, request); },
+        handleResume: async (payload, bin, peer) => {
+            const { stack, request } = decodeWireBinary(bin, dopts);
+            // a frame whose program this tier does not hold (its machine did not load here):
+            // refuse before running anything — the sender still has the stack and goes on at home
+            const missing = stack.find((f) => !bundle.PROGRAMS[f.fn]);
+            if (missing)
+                return { obj: { type: "refused", message: "tierless: no program " + missing.fn + " on tier " + tier } };
+            return step(peer, (payload && payload.sid) || "", stack, request);
+        },
         // Serve a BURST of fetched resources in one crossing (the browser's microtask
         // batcher, docs/migrate-arm.md "burst coalescing"): bin is a vector of the same
         // per-exec payloads, results return per-element — value or shaped error — so each
         // caller's catch sees exactly what its own single exec would have produced.
         handleExecBatch: async (payload, bin) => {
-            const items = decodeArgs(bin);
+            const items = decodeArgs(bin, dopts);
             const results = await Promise.all(items.map(async ([name, rargs]) => {
                 try {
                     return { ok: true, value: await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs }) };
@@ -404,8 +491,17 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
         // reads error.response.data for its own error handling, on either tier.
         handleExec: async (payload, bin) => {
             try {
-                const [name, rargs] = decodeArgs(bin);
-                const value = await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs });
+                const [name, rargs] = decodeArgs(bin, dopts);
+                // raw: THIS reply goes straight out, so an unparsed JSON body can ride the
+                // frame's binary slot — the exec skips a parse and the encoder skips a
+                // stringify of the whole body (transport.mts RawJsonBody). Only here: the
+                // pump's own execHere makes continuation state and must get real values.
+                const value = await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, raw: true });
+                const raw = value?.body;
+                if (raw instanceof RawJsonBody) {
+                    const { body: _raw, ...rest } = value; // drop the key outright, not to undefined
+                    return { obj: { type: "done", value: rest, rawBody: true }, bin: TE.encode(raw.text) };
+                }
                 return { obj: { type: "done", value } };
             }
             catch (e) {
@@ -433,12 +529,25 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
 // them either way). This is exactly the exchange runLocal's fetch arm performs at a
 // park; exposed so an I/O-bottom adapter can cross the session without a machine.
 export async function execOver(peer, req, meta = {}) {
-    const { obj } = await peer.request({ type: "exec", tier: req.tier, ...meta }, encodeArgs([req.name, req.args]));
+    const { obj, bin } = await peer.request({ type: "exec", tier: req.tier, ...meta }, encodeArgs([req.name, req.args]));
+    // a body that rode the binary slot: parse it back in — ONE parse at this edge, the
+    // same one the caller's data always cost when the body travelled inside the header
+    if (obj.type === "done" && obj.rawBody && bin) {
+        const text = TD.decode(bin);
+        try {
+            obj.value = { ...obj.value, body: JSON.parse(text) };
+        }
+        catch {
+            throw new Error("tierless: malformed JSON body from " + String((req.args ?? [])[0] ?? req.name));
+        }
+        obj.value[RAW_TEXT] = text; // free: a cache can store bytes instead of re-serializing
+    }
     if (obj.type === "error") {
         const err = new Error(obj.message);
-        if (obj.response) { // HTTP-semantics failure: app code reads error.response.data
+        if (obj.response) { // HTTP-semantics failure: app code reads error.response.data (and .status since axios 1.8)
             err.response = obj.response;
             err.isAxiosError = true;
+            err.status = obj.response.status;
             err.code = obj.response.status >= 500 ? "ERR_BAD_RESPONSE" : "ERR_BAD_REQUEST";
         }
         throw err;

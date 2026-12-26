@@ -33,18 +33,29 @@ export interface TierlessPluginOptions {
      *  top-level class methods with tier calls compile into PROGRAMS. The kept classes run
      *  untouched; compiled methods route through the session's fetch arm (frame and
      *  instance stay in the browser; `this.http.*` requests are served by the preview
-     *  gateway's twin against apiUrl). No shadow modules, no route table. */
-    compile?: string[];
+     *  gateway's twin against apiUrl). No shadow modules, no route table.
+     *
+     *  `"auto"`: eligibility is the COMPILER'S, not a hand list — every app module that
+     *  contains one of the two forms the compiler carries (top-level named classes,
+     *  Pinia setup stores) is run through the same pipeline, and included exactly when
+     *  at least one method compiled. Sound by construction: an uncompiled method stubs
+     *  to its original, an unbound bundle behaves stock, a park with no twin bounces
+     *  home, and §6 placement prices whether a compiled chain ever migrates. A build
+     *  artifact (`<serverOutDir>/tierless.compile-coverage.json`) records what compiled
+     *  and what didn't, with the compiler's own per-method reasons — commit evidence,
+     *  not a curated list. */
+    compile?: string[] | "auto";
     /** App module exporting `makeTwins({token, apiUrl})` and stamping its TWIN_CLASSES
      *  (docs/migrate-arm.md "twins and correctness"). Imported by the browser build for
      *  the prototype stamps; esbuild-bundled for the gateway, which constructs the twins
      *  per session — a migrated chain then settles its method calls server-side on REAL
      *  instances of the app's own classes, and their state changes ride the reply home. */
     twins?: string;
-    /** Module ids (as the app imports them, e.g. '@/message') to STUB in the twins server
-     *  bundle: browser-bound modules a twinned class's FILE drags in but its methods never
-     *  touch (toast helpers, the router). Stubbed as a runtime Proxy of no-op functions —
-     *  loading succeeds, and any twin-path call into one is a loud runtime error to audit. */
+    /** Module ids (as the app imports them, e.g. '@/message') to STUB in the server bundles
+     *  (the twins module and the compiled machines): browser-bound modules a twinned
+     *  class's file, or module code a machine calls by name, drags in but never touches off
+     *  the browser (toast helpers, the router). Stubbed as a runtime Proxy of no-op functions —
+     *  loading succeeds, and any server-side call into one is a loud runtime error to audit. */
     twinsStubs?: string[];
 }
 export interface TierlessPlugin {
@@ -64,6 +75,9 @@ export interface TierlessPlugin {
                 find: string | RegExp;
                 replacement: string;
             }>;
+        };
+        build?: {
+            ssr?: boolean | string;
         };
     }): void;
     buildStart(): void;

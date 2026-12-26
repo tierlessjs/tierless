@@ -16,7 +16,7 @@ const WORK = fileURLToPath(new URL(`../work/${VARIANT}/`, import.meta.url));
 const SRC = path.join(WORK, "src/");
 export const API = "http://127.0.0.1:8080";
 export const FRONT = "http://127.0.0.1:3000";
-export const GATEWAY = "http://127.0.0.1:8180";
+export const GATEWAY = "http://127.0.0.1:3100";   // the autoSession convention: page port (:3000) + 100
 const EXECUTOR = "http://127.0.0.1:9000";
 
 // any HTTP answer means the port is owned (the executor 404s its root; that still
@@ -47,15 +47,29 @@ export async function bootNocodb(): Promise<{ close(): void }> {
   // backend URL is overridable (TIERLESS_BROWSER_API_URL routes browser data through
   // a counting relay on wire-truth runs; node-side test seeding hardcodes :8080 in
   // their setup and stays uncounted — the vikunja split, same shape)
-  const frontEnv = { ...env, NUXT_PAGE_TRANSITION_DISABLE: "true", NUXT_PUBLIC_ENV: "CI", NUXT_PUBLIC_NC_BACKEND_URL: process.env.TIERLESS_BROWSER_API_URL || "http://localhost:8080", NUXT_PUBLIC_TIERLESS_WS_URL: process.env.TIERLESS_WS_URL || "" };
+  const frontEnv = { ...env, NUXT_PAGE_TRANSITION_DISABLE: "true", NUXT_PUBLIC_ENV: "CI", NUXT_PUBLIC_NC_BACKEND_URL: process.env.TIERLESS_BROWSER_API_URL || "http://localhost:8080" };
   // detached process GROUPS: pnpm/rspack/nodemon spawn children of their own; killing
   // only the wrapper leaves a stale server owning the port. kill(-pid) takes the group.
   const procs: ChildProcess[] = [
     spawn("corepack", ["pnpm", "run", "dev"], { cwd: path.join(SRC, "packages/nc-sql-executor"), env, stdio: log("executor"), detached: true }),
     spawn("corepack", ["pnpm", "run", "watch:run:playwright"], { cwd: path.join(SRC, "packages/nocodb"), env, stdio: log("backend"), detached: true }),
     spawn("corepack", ["pnpm", "run", "start"], { cwd: path.join(SRC, "packages/nc-gui"), env: frontEnv, stdio: log("frontend"), detached: true }),
-    // the session gateway (both variants — env symmetry; the baseline build never connects)
-    spawn(process.execPath, [fileURLToPath(new URL("./gateway.mts", import.meta.url))], { env, stdio: log("gateway"), detached: true }),
+    // the session gateway (both variants — env symmetry; the baseline build never
+    // connects): `tierless gateway` from the package CLI — the per-port gateway.mts,
+    // retired. Origin-gated to OUR page origins (plain + shaped-relay ports); wire
+    // truth and port ride the same env the old file read.
+    spawn(process.execPath, [
+      fileURLToPath(new URL("../../packages/tierless/bin/tierless.mjs", import.meta.url)), "gateway",
+      "--backend", process.env.TIERLESS_API_URL || API,
+      "--port", "3100",                                  // page port + 100: the patch needs no gateway config
+      "--allow-origin", process.env.TIERLESS_ALLOWED_ORIGINS ||
+        ["3000", "13000"].flatMap((p) => [`http://localhost:${p}`, `http://127.0.0.1:${p}`]).join(","),
+      // compiled machines (compile:'auto' in nc-gui's nuxt config): mount the build's
+      // manifest so a migrated method can resume gateway-side. Only the ported build
+      // emits one — the baseline (and a pre-compile ported build) stays exec-only.
+      ...(existsSync(path.join(SRC, "packages/nc-gui/dist-tierless/tierless.manifest.json"))
+        ? ["--machines", path.join(SRC, "packages/nc-gui/dist-tierless")] : []),
+    ], { env, stdio: log("gateway"), detached: true }),
   ];
   // cleanup exists BEFORE any await: a failed readiness wait must not strand four
   // detached watcher groups that would own the ports for every later run

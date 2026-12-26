@@ -1,0 +1,15 @@
+--- a/js/apps/admin-ui/test/utils/login.ts
++++ b/js/apps/admin-ui/test/utils/login.ts
+@@ -52,5 +52,12 @@
+     url.hash = to.pathname;
+   }
+ 
++  // tierless corpus harness (test patch, both arms): per-test I/O wait — the union of
++  // the page's in-flight fetches and session crossings, recorded when TIERLESS_IO_FILE
++  // is set (no-op otherwise) — and the session URL of a shaped run (TIERLESS_WS_URL).
++  // Every spec reaches this through login(). Idempotent.
++  const { installIoWait, seedWsUrl } = await import("tierless/playwright");
++  installIoWait(page.context());
++  await seedWsUrl(page.context());
+   await page.goto(url.toString());
+ }

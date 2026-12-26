@@ -26,8 +26,10 @@ corepack pnpm run registerIntegrations
 # The root tsconfig extends ee/.nuxt/tsconfig.json — prepare the ee app once first.
 cd packages/nc-gui
 # ported tree only (patch 0002 imports tierless): the runtime as a linked install, not
-# a diff — same posture as Vikunja. The baseline tree never gets port patches or this.
-if grep -q "tierless/adapt-axios" composables/useApi/interceptors.ts 2>/dev/null; then
+# a diff — same posture as Vikunja. The baseline tree never gets port patches or this;
+# the suite harness (waits, reporter) reaches tierless by absolute path (pw-wrapper.mts)
+# and needs NO link at all.
+if grep -q "tierless/adapt-auto" composables/useApi/interceptors.ts 2>/dev/null; then
   corepack pnpm add "tierless@link:../../../../../packages/tierless"
 fi
 EE=true corepack pnpm exec nuxt prepare ./ee

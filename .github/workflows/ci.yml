@@ -16,7 +16,7 @@ concurrency:
 jobs:
   test:
     name: test (node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04          # the newest Ubuntu the pinned Playwright (1.59.1) supports
     strategy:
       fail-fast: false
       matrix:
@@ -34,9 +34,7 @@ jobs:
 
       - name: Verify generated .mjs/.cjs/.d.mts/.d.cts match the committed TypeScript source
         run: |
-          npm run build -w tierless
-          npm run build -w create-tierless
-          tsc -p test/e2e/app/tsconfig.json
+          npm run build
           git diff --exit-code -- packages/tierless/src packages/tierless/bin packages/tierless/types packages/create-tierless/index.mjs test/e2e/app/h.mjs test/e2e/app/components.mjs test/e2e/app/render.mjs
 
       - name: Typecheck test/ and bench/ sources
@@ -44,6 +42,12 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      # the live tests drive a real browser: the pinned Playwright's own Chromium
+      - name: Install Chromium
+        run: |
+          npx playwright install --with-deps --no-shell chromium
+          echo "TIERLESS_CHROMIUM=$(node -p "require('playwright').chromium.executablePath()")" >> "$GITHUB_ENV"
 
       - name: Test (every demo + probe, headless)
         run: npm test

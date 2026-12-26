@@ -1,0 +1,23 @@
+{
+	"name": "grafana",
+	"repo": "grafana/grafana",
+	"sha": "a9cee6e1724a455676bb6c05eef7fc54aa4b19f4",
+	"sources": [
+		{
+			"kind": "git",
+			"url": "https://github.com/grafana/grafana.git",
+			"ref": "v13.1.1"
+		},
+		{
+			"kind": "codeload",
+			"zip": "https://codeload.github.com/grafana/grafana/zip/a9cee6e1724a455676bb6c05eef7fc54aa4b19f4"
+		}
+	],
+	"treeHash": {
+		"git": "90da89245941ff8ad903bda13be98b01980a983d13d60acd4d895a57e92e7a25",
+		"codeload": null
+	},
+	"patches": [
+		"patches/0001-tierless-fromfetch.patch"
+	]
+}

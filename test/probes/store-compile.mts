@@ -49,7 +49,7 @@ export const useThings = defineStore("things", () => {
     state.items = items;
     return created.id + ":" + items.length;
   }
-  async function viaCaptured(item) {             // captured service: correct, fence-per-call
+  async function viaCaptured(item) {             // captured service
     const created = await svc.create(item);
     const items = await svc.reload();
     return created.id + ":" + items.length;
@@ -57,7 +57,23 @@ export const useThings = defineStore("things", () => {
   async function plain(x) { return x + state.flips; }               // no tier calls: untouched
   let counter = 0;
   async function bad(m) { counter++; const r = await svc.create(m); return r; }   // assigns a capture
-  return { state, svc, toggleAndReload, viaCaptured, plain, bad };
+  async function inner() {                       // the SIBLING a caller awaits (vikunja auth shape)
+    const r = await svc.reload();
+    state.items = r;
+    return r.length;
+  }
+  async function outer(m) {                      // login's true shape: fn-local service for the
+    const own = new Svc(globalThis.__probeHttp); // direct member await, then try/catch around the
+    const created = await own.create(m);         // sibling — and captures DISJOINT from inner's
+    try { const n = await inner(); return created.id + ":n=" + n; }   // ({Svc, inner} vs {svc, state}):
+    catch (e) { return "err:" + (e && e.message); }                   // the caller's caps must never
+  }                                                                   // stand in for the sibling's
+  async function shadowed(e) {                 // optional-chain property shadowing a local:
+    const response = await svc.reload();        // 'response' is a frame local AND appears as
+    if (e?.response?.status >= 400) { return null; }   // ?.response — REFUSED (transform.cts);
+    return response.length;                     // pre-fix this crashed; a compiled cut misbehaved
+  }                                             // at runtime (vikunja auth$refreshUserInfo)
+  return { state, svc, toggleAndReload, viaCaptured, plain, bad, inner, outer, shadowed };
 });`;
 
 const { code, meta } = compile(SRC, { resources: { "this.http": "server" }, filename: "store.js" });
@@ -67,7 +83,11 @@ check("toggleAndReload compiled; bad kept original with the capture-write reason
   && storeEntries.some((m: any) => m.method === "bad" && m.program === null && /assigns to captured binding 'counter'/.test(m.error || "")),
   JSON.stringify(storeEntries));
 check("plain stays out entirely (no tier-reaching awaits)", !storeEntries.some((m: any) => m.method === "plain"), JSON.stringify(storeEntries));
-check("machine rewrites captures through the caps frame slot", code.includes("F.args[0].state") && code.includes("F.args[0].svc"), "");
+check("optional-chain property shadowing a frame local compiles (the shape was convicted then acquitted — the real bug was twin auth, see transform.cts)",
+  storeEntries.some((m: any) => m.method === "shadowed" && m.program === "things$shadowed"),
+  JSON.stringify(storeEntries.find((m: any) => m.method === "shadowed")));
+check("machine rewrites captures through the caps frame slot (a call through a borrowed service ships as slot + path)",
+  code.includes("F.args[0].state") && code.includes('recv: F.args[0], path: ["svc"]'), "");
 
 const dir = mkdtempSync(join(tmpdir(), "tlstore-"));
 writeFileSync(join(dir, "store.mjs"), code);
@@ -122,13 +142,28 @@ const r3 = await bhost.runLocal(peer, "things$toggleAndReload", [{ state: store3
 check("migrate: the 2-method store chain is ONE crossing", r3 === "42:3" && counts.resume === 1 && !counts.exec, JSON.stringify({ r3, counts }));
 check("migrate: both calls served server-side; live state still mutated at home", twinServed.join(",") === "http.put:/things,http.get:/things" && store3.state.flips === 1 && store3.state.items.length === 3, JSON.stringify({ twinServed, state: store3.state }));
 
-// captured-service receivers are PATHS through the caps handle: every dispatch fences
-// home — correct (value, no divergence), just unbatched. Their stores construct services
-// fn-locally, so this is the exception path, asserted for the record.
+// SIBLING AWAITS (the vikunja auth-store shape — login awaits checkAuth): a caller's
+// dyn park on a captured compiled sibling must hand the sibling ITS OWN caps (the
+// compiler-stamped __tierless_caps builder), never the caller's — the pre-fix push of
+// the caller's caps made every sibling read absent fields, unwind into the caller's
+// catch, and fail silently (vikunja's whole auth cluster).
+{
+  const store5 = mod.useThings();
+  mod.__bindTierlessMethods((prog: string, caps: object, args: unknown[]) => bhost.runLocal(peer, prog, [caps, ...args], {}));
+  reset();
+  const r5 = await store5.outer({ t: "s" });
+  mod.__bindTierlessMethods(null);
+  check("outer compiled (sibling-await + member-await shape)", (meta.methods as any[]).some((m) => m.method === "outer" && m.program === "things$outer"), "");
+  check("sibling await: the sibling runs on ITS OWN caps (value right, state landed, no silent catch)",
+    r5 === "42:n=3" && store5.state.items.length === 3 && counts.exec === 2, JSON.stringify({ r5, state: store5.state, counts }));
+}
+
+// a captured COMPILED service: the caps arrive as a view, `svc` as a member handle of
+// class Svc, so its methods push as machines on the server — one crossing for the chain
 reset();
 const store4 = mod.useThings();
 const r4 = await bhost.runLocal(peer, "things$viaCaptured", [{ svc: store4.svc }, { t: "w" }], { migrate: () => true });
-check("captured-service chain: correct but fenced (one crossing per method)", r4 === "42:3" && (counts.resume || 0) >= 2 && !counts.exec, JSON.stringify({ r4, counts }));
+check("captured-service chain: correct, both calls served server-side in ONE crossing", r4 === "42:3" && counts.resume === 1 && !counts.exec && twinServed.join(",") === "http.put:/things,http.get:/things", JSON.stringify({ r4, counts, twinServed }));
 
 if (failed) { console.error(`\n${failed} check(s) failed`); process.exit(1); }
 console.log("\nsetup-store functions compile with call-time caps; captures rewrite precisely; the chain still batches");

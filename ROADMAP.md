@@ -125,15 +125,116 @@ proven (the executable proofs behind `npm test`).
   (`__TIERLESS_EXEC_BATCH__` opts in). Decision rule: if no later port
   surfaces a case where frame count is the paid unit (per-message pricing,
   mobile radio budgets), remove the mechanism and keep the Vikunja results
-  as the recorded answer.
+  as the recorded answer. n8n (2026-07-20) was the candidate frame-cost app
+  and measured neutral too — its expensive boot crossings are sequential
+  dependents, nothing to coalesce. One more port, then remove.
+
+- **Session-boot contention (n8n diagnosis, 2026-07-20; narrowed 2026-07-24).**
+  Crossings inside a page's boot render-storm pay 2-5x CPU contention on a
+  shared box; quiet-period crossings are at parity with direct HTTP.
+  ~1.1 s/session on n8n's heavy editor boot — and the budget traced the
+  nodes.json double-fetch (+294 MB) to the same window. RULED OUT (2026-07-24,
+  a JsonText edge-parse implementation was built, falsified by its own e2e,
+  and reverted): per-reply structural decode — exec replies ride the message's
+  JSON header and the browser ALREADY parses them with one native JSON.parse;
+  there is no JS graph walk on the fetch arm's replies. Remaining candidates,
+  none yet measured: the extra TextDecoder pass over the frame; HEAD-OF-LINE
+  blocking (one 12 MB reply serializes ahead of every small reply on the ONE
+  session socket, where stock spreads over 6 connections); gateway-side
+  re-stringify per crossing; plain render competition stock also pays.
+  MEASURED (2026-07-24, per-frame phase telemetry in wsPort, gated on
+  __TIERLESS_EXEC_LOG__): the browser transport is EXONERATED — a cold n8n
+  canvas boot's entire frame handling is ~112 ms (111 ms of it the 12.66 MB
+  reply's native TextDecoder+JSON.parse, comparable to stock's own parse; a
+  WARM boot is ~1 ms, the conditional-crossings replay stores envelopes
+  parsed), and no head-of-line signature (inter-reply gaps are app pacing,
+  seconds, vs the one 111 ms frame). The ~1.1 s/session cannot be
+  browser-main-thread transport work. LOCATED INSTEAD ON THE GATEWAY, and it
+  is REAL deployment cost on the critical path, not a shared-box artifact (an
+  earlier draft of this entry said otherwise — corrected by measurement): the
+  gateway round-trips every large body through JS per crossing, where stock
+  streams pre-gzipped bytes the browser parses once. Timed on an 8.9 MB
+  node-types-shaped payload: stock backend 46 ms (one gzip) vs ported 435 ms
+  (backend gzip 46 + gateway gunzip 147 + JSON.parse 83 + JSON.stringify into
+  the message header 122 + deflate 37) — ~390 ms extra per crossing, ~540 ms
+  at n8n's 12.4 MB, between backend response and browser reply.
+  FIX (designed, not built): BODY PASSTHROUGH. encodeMessage's frame is
+  already [u32 jsonLen][u32 binLen][json][bin] — a large body rides the bin
+  slot as raw UTF-8, so the gateway never parses or re-stringifies it and the
+  browser does exactly ONE native parse (stock's own cost); request identity
+  encoding from the backend and the gunzip goes too (~390 ms -> ~40 ms). Note
+  this is the JsonText idea at the RIGHT tier: that attempt targeted a
+  browser-side structural decode that does not exist, and was reverted.
+  Sequencing: build passthrough, then re-run the #15 single-test phase
+  comparison; whatever wall delta survives is the shared-box/mount-storm
+  residue, and CPU-pinning (taskset) sizes that separately.
+
+- **Conditional crossings — SHIPPED (2026-07-23, tierless/adapt-cache).**
+  Session GETs now carry the browser cache's own revalidation: path+ETag
+  envelope cache (sync localStorage index + CacheStorage bodies; STORAGE IS
+  ADVISORY — writes are eager but never awaited by a crossing, cross-page
+  read-your-writes rides a Web-Locks fence, a 304's body read is bounded by
+  its refetch fallback), default-on in autoSession. On n8n it revalidates the whole multi-session pool (49 tests
+  drop >=1.5 MB) and took the byte delta +8.5% -> +6.8% — a fifth of the
+  regression, not all of it as the diagnosis first claimed. Also fixed en
+  route: undici stamps no-cache onto conditional requests (Express fresh()
+  then never 304s) — restResources forwards validators with max-age=0.
+
+- **Gateway GET coalescing — SHIPPED, and NEUTRAL on n8n (2026-07-25).**
+  Concurrent identical GETs on an allow-listed path join ONE upstream request
+  (`tierless gateway --coalesce-get <path>`, repeatable; nginx `proxy_cache_lock`
+  shape). Keyed on (path, resolved credential) and built once per authority —
+  an earlier cut built it inside the per-request exec, so every request got a
+  fresh in-flight map and nothing ever joined; a module-scope unit probe missed
+  that entirely, and the n8n run that "measured" the feature was measuring a
+  no-op. Both are now covered (test/probes/session-auth.mts, two real sessions
+  with distinct sealed blobs).
+  MEASURED on n8n's workflows-list spec, the intended beneficiary: NEUTRAL,
+  2.1 min both arms. The three overlapping cold fetches of the 12.4 MB
+  `/rest/community-node-types` (16.4 / 18.6 / 13.1 s) belong to three
+  different USERS — distinct personal projectIds — so only the two sharing a
+  user joined (10 crossings -> 9 upstream fetches). The keying is right and
+  cannot do better. The joinable version of this win requires asserting the
+  endpoint's body does NOT vary by credential (true for a node-type catalog,
+  false in general): a strictly stronger, separately-named opt-in, because
+  getting it wrong serves one user's response to another. Not built —
+  decide it on a port where a credential-independent endpoint actually
+  dominates, not on this one.
+
+- **n8n's remaining +6.8% — preboot over-delivery: SUSPECT CLEARED
+  (2026-07-25).** The hypothesis was that the hello pre-fetches all 18 boot
+  GETs per upgrade regardless of what the page consumes, so the unconsumed
+  ones are waste. Priced directly with the TIERLESS_PREBOOT=0 ablation on
+  wire-truth arms (ports/n8n/drive-preboot-ab.sh, 3 runs each, workflows-list
+  spec, pass-parity 9/10; ports/n8n/results/preboot-ab.txt). The ws-byte
+  difference ON-OFF *is* the unconsumed cargo — the bytes the page actually
+  wants are paid in both arms, as hello cargo or as crossings.
+  VERDICT: over-delivery is REAL but negligible — **+0.08 MB over 9 sessions
+  (~9 KB/session, 1.3% of session ws bytes, 0.05% of the spec's total wire
+  bytes)**, against a 0.02 MB within-arm spread. It cannot account for a
+  +6.8% regression, and the page evidently consumes nearly all of what the
+  manifest ships. Structural reason it was always a weak suspect: all 18
+  manifest paths are small endpoints (settings, license, tags, projects) —
+  the 12.4 MB node-types payload is not among them, so the waste is bounded
+  by eighteen small responses however few the page uses. Route-aware /
+  lazy preboot is therefore NOT worth building for bytes.
+  Bonus from the same arms: preboot is also FREE in wall time at RTT0
+  (-0.2 s, inside a 14.5 s spread), so its RTT80 win (boot data path -1.4 s)
+  comes at no measured cost when latency is absent. Keep it as-is.
+  n8n's byte regression remains attributed to the nodes.json double-fetch
+  (+294 MB, upstream race amplified by boot contention) — the item above.
 
 - **The corpus program** (`docs/corpus.md`): a statistical claim over real apps —
   "median X× less network wait, Y% less IO across N apps' own e2e journeys."
   Rungs 1–3 are built (harness verified against socket ground truth; REST-proxy
   adapter + route-workflow shim; Vikunja ported at a 2-line diff, 196/196 pass
-  parity, 13% less suite IO / 16% fewer round trips — median per test 35%
-  fewer bytes, 22% fewer trips). Open: the 10–20-app study reporting medians
-  and full distributions, losers included.
+  parity — re-derived 2026-07-26 under the conserving reporter and current
+  runtime at **8–10% less suite IO, 30–32% fewer median per-test bytes**
+  (single runs each; the originally published 13%/35% was measured with the
+  two-independent-reads reporter whose between-test loss was asymmetric).
+  Trip counts (16% fewer round trips, 22% median) are from the original
+  CDP-level runs and not re-derived. Open: the 10–20-app study reporting
+  medians and full distributions, losers included.
 
 - **The session socket's network-wait loss — FIXED to the websocket floor.**
   RESOLUTION (n8n, results/report-time-rtt80-p2.txt): two fixes — the reseal folded

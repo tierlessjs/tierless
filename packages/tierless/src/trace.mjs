@@ -127,12 +127,12 @@ export function makeRecorder({ rate = 0, force = [], sink }) {
             if (stack.length)
                 stack[0].__trace = { id, hop: 0, seq: 0, on: 1, ...(entry ? { entry } : {}) };
         },
-        res(stack, req, result) {
+        res(stack, req, result, bytes) {
             const f = flagOf(stack);
             if (!f)
                 return;
             const { fn, pc } = top(stack);
-            emit({ t: "res", id: f.id, hop: f.hop, seq: f.seq++, fn, pc, resource: req.name, tier: req.tier, argFeatures: argFeatures(req.args), resultBytes: resultBytes(result), ...(f.entry ? { entry: f.entry } : {}) });
+            emit({ t: "res", id: f.id, hop: f.hop, seq: f.seq++, fn, pc, resource: req.name, tier: req.tier, argFeatures: argFeatures(req.args), resultBytes: bytes ?? resultBytes(result), ...(f.entry ? { entry: f.entry } : {}) });
         },
         ship(stack, req, encode, choice) {
             const f = flagOf(stack);
@@ -149,12 +149,70 @@ export function makeRecorder({ rate = 0, force = [], sink }) {
         end(flag, outcome) {
             if (!flag)
                 return;
-            emit({ t: "end", id: flag.id, hop: flag.hop, seq: flag.seq++, outcome });
+            emit({ t: "end", id: flag.id, hop: flag.hop, seq: flag.seq++, outcome, ...(flag.entry ? { entry: flag.entry } : {}) }); // entry: a run with no touch still says what it was
         },
         get dropped() { return dropped; },
     };
 }
 /** Collect records in memory (tests, small runs). Real deployments pass their own sink (e.g. JSONL appends). */
+/** A profiling page's sink: records batch to `url` (POST, newline-delimited JSON).
+ *  A COMPLETED run (its `end` record) sends at once — a test harness closes the page with
+ *  no pagehide, so anything left for the periodic flush was lost: a 14-test Keycloak spec
+ *  delivered 1 record of dozens. Otherwise `flush` (the caller's interval and pagehide)
+ *  and a 100-record threshold send.
+ *
+ *  A lost batch must not go silent: an incomplete run that still delivers its `end`
+ *  record would teach buildProfile a FALSE trajectory. One request is in flight at a time
+ *  (a later batch must not land while an earlier one is failing); failed ones requeue at
+ *  the front, bounded; past the bound the page's remaining records drop WITH their end markers, so
+ *  runs read incomplete, not wrong. */
+export function httpTraceSink(url, { fetch: fetchImpl = fetch } = {}) {
+    const buf = [];
+    let poisoned = false;
+    // ONE request in flight: a batch is cut from the buffer when it is SENT, so nothing
+    // queues behind a failing request and lands first (a queued-up later batch did, and
+    // could deliver a run's end while its touches were still retrying)
+    let inflight = null, again = false;
+    const flush = () => {
+        if (inflight) {
+            again = true;
+            return;
+        }
+        if (!buf.length || poisoned)
+            return;
+        const batch = buf.splice(0, buf.length);
+        const body = batch.map((r) => JSON.stringify(r)).join("\n") + "\n";
+        inflight = fetchImpl(url, { method: "POST", body, keepalive: true }).then((r) => {
+            if (!r.ok)
+                throw new Error(String(r.status));
+            inflight = null;
+            if (again) {
+                again = false;
+                flush();
+            }
+        }).catch(() => {
+            inflight = null;
+            again = false; // retry on the next flush (the caller's tick)
+            if (buf.length + batch.length > 5000) {
+                poisoned = true;
+                buf.length = 0;
+                console.warn("tierless: trace delivery failing — dropping this page's remaining records (runs read incomplete, not wrong)");
+            }
+            else
+                buf.unshift(...batch);
+        });
+    };
+    const sink = (r) => {
+        if (poisoned)
+            return;
+        buf.push(r);
+        if (r.t === "end" || buf.length >= 100)
+            flush();
+    };
+    const settled = async () => { while (inflight)
+        await inflight; };
+    return { sink, flush, settled };
+}
 export function memorySink() {
     const records = [];
     return { sink: (r) => { records.push(r); }, records };
@@ -252,6 +310,21 @@ export function buildProfile(records, bundle) {
 /** Accept a profile only for the exact bundle it was traced against — a stale profile does
  *  not miss, it silently MISATTRIBUTES (a pc renumbered by an edit inherits another site's
  *  whole trajectory history). Mismatch ⇒ null ⇒ the greedy/cold floor. */
+/** Can a profile keyed on a MERGED app world ("merged:" + sorted per-module BUNDLE_HASHes,
+ *  ports/build-profile.mts) drive the modules loaded so far? A code-split app never loads
+ *  every compiled module on one page, so waiting for the exact merged key left Keycloak's
+ *  comparison runs on the fetch arm forever. A site can only fire in a module that has
+ *  loaded, so it is enough that every LOADED module is one the profile was built from:
+ *  "ok" when they all are, "pending" before any loads, "refuse" as soon as one isn't — a
+ *  module the profile never saw means a different build, and nothing may be misattributed. */
+export function profileCovers(profile, loaded) {
+    if (!profile || profile.v !== 1 || !profile.bundle?.startsWith("merged:"))
+        return "refuse";
+    if (!loaded.length)
+        return "pending";
+    const built = new Set(profile.bundle.slice("merged:".length).split("+").filter(Boolean));
+    return loaded.every((h) => built.has(h)) ? "ok" : "refuse";
+}
 export function loadProfile(profile, bundleHash) {
     if (!profile || profile.v !== 1 || !bundleHash || profile.bundle !== bundleHash)
         return null;

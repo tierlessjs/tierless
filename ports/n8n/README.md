@@ -131,37 +131,60 @@ invisible at the same bar as the direct-fetch stage. (672 > baseline's 666
 passed: a few baseline flakes happened to land green this run; the paired,
 parity-gated set is the honest comparison, not the raw pass counts.)
 
-### Wire-truth byte A/B (results/{baseline,ported}-truth.jsonl, report-0005-session-socket.txt)
+### Wire-truth byte A/B (2026-07-20, results/{baseline,ported}-truth.jsonl)
 
 Both arms under the TCP-true counting relay (bytes are socket-level, deflate
-included; browser data path only, node-side seeding excluded):
+included; browser data path only, node-side seeding excluded), single machine
+epoch, 661 pass-parity pairs:
 
-    651 pass-parity pairs (537 the port serves)
-    total wire IO   11,139,155 KB -> 5,694,159 KB   —  49% LESS
-    median per-test bytes saved                     —  50%
-    wall time       88.8 min -> 78.5 min            —  12% less (median 12%)
+    total wire IO   5,605,510 KB -> 6,081,963 KB   —  8% MORE on the ported arm
+    median per test                                —  2% more
 
-The mechanism, per test: n8n's node-types metadata and `/rest` fan-out cross
-the session socket **deflate-compressed** (~1.3 MB ws) where the stock arm
-sends them as uncompressed HTTP with per-request headers; assets and the
-force-browser'd `/rest` (settings, mocks) stay HTTP (~7.8 MB, identical both
-arms, so they wash out of the delta). This is the session-socket stage's
-payoff, on a structurally different app than Vikunja (task CRUD, 35% median)
-and NocoDB (data grid) — the editor SPA's MB-scale metadata is exactly the
-shape a deflate window over one session compresses hardest.
+**This retracts the previously published 49%.** That number was computed
+against a baseline artifact assembled after a mid-run container restart by a
+max-bytes dedup; per-test comparison against clean arms shows that dedup
+inflated the old baseline uniformly ~2x (median new/old ratio 0.50 across 518
+tests) — the old PORTED artifact matches the new one, only the baseline was
+wrong. On clean same-epoch arms, n8n is the corpus's honest null-to-negative
+byte data point, and the anatomy says why:
 
-Honesty notes on this measurement:
-- 24 of the 651 pairs recorded 0 baseline bytes (API-only or uncounted-path
-  tests). They are left IN the aggregate, which only makes 49%/50%
-  conservative — a 0->N pair scores as a loss. Excluding them, median is ~39%
-  higher-confidence... i.e. the true saving is at least the reported figure.
-- The baseline arm's raw JSONL was contaminated by a stale prefix after a
-  container restart mid-run; `results/baseline-truth.jsonl` is deduped by
-  keeping the real measured attempt per test id (max bytes, passed) — recovers
-  the fresh run's numbers, invents nothing.
-- reseal/claim auth requests are small and uncounted (the gateway's wire
-  counter tracks ws sockets only); the app relay counts assets + force-browser
-  `/rest`, the ws counter counts the session.
+- The dominant per-test wire is a constant BOTH arms pay through the single
+  origin: editor assets and the push channel (~7-8 MB/test; fresh context per
+  test refetches the bundle).
+- The ported arm's session ws is ~1.75 MB per page session — the app's ~18
+  boot `/rest` fetches, deflate-compressed (verified: the quantum is 2x on
+  two-page tests, absent on session-less tests, and invariant under the
+  TIERLESS_PREBOOT=0 ablation — prebooted-in-hello or crossed, same bytes).
+- ANATOMY LOCALIZED (2026-07-22, ports/n8n/measure-wire-cost.mts + the
+  TIERLESS_WIRE_LOG per-message instrument): the quantum's body is ONE
+  payload — `/rest/community-node-types`, 12.40 MB raw JSON, fetched once
+  per page session. Per payload the session transport is at PARITY with
+  stock: 1,891,695 B over the session socket vs 1,891,765 B stock gzip
+  (ratio 1.00); the binary codec's plaintext is 4.66 MB (0.38x the JSON
+  text — MORE compact, not less). The compressor and codec are exonerated.
+- Part of the +8% is HTTP CACHING the crossing path lacked: the endpoint
+  serves a weak ETag and answers If-None-Match with a 0-byte 304 (verified
+  live), so a multi-page STOCK test pays the 1.9 MB once and revalidates
+  after, while every ported page session re-crossed it in full. FIXED —
+  conditional crossings (tierless/adapt-cache, default-on in autoSession):
+  cache api.get envelopes browser-side keyed by path+ETag, attach
+  If-None-Match, replay on 304. Re-driven truth arm
+  (results/truth-ported-conditional.jsonl, 659 pass-parity pairs): 49 tests
+  drop >=1.5 MB of session ws — the entire multi-session pool (44 tests) —
+  for −41 MB, taking the suite total from +8.5% to **+6.8%**. Getting there
+  surfaced a general bug: undici's fetch stamps cache-control:no-cache onto
+  conditional requests and Express fresh() then refuses the 304 — the
+  gateway now forwards validators with max-age=0 (a browser reload's shape).
+- The REMAINING ~+6.8% is not repeat crossings (an earlier draft of this
+  section overclaimed that; the measured repeat pool was only the 44
+  multi-session tests). The open suspect is preboot over-delivery: the
+  hello pre-fetches all 18 boot GETs on every upgrade whether or not that
+  page consumes them, where stock pays only for what the app fetches. The
+  TIERLESS_PREBOOT=0 ablation exists to price this. Crossings themselves
+  are real and correct (pass parity held across all three arms:
+  667/664/663 passed); unlike Strapi (raw MB-scale JSON re-sent per
+  request, 92% win) or NocoDB, n8n's repeated payloads sit behind its
+  asset bundle, push channel, and one revalidated mega-endpoint.
 
 Reproduce:
 
@@ -170,50 +193,103 @@ Reproduce:
     TIERLESS_WIRE_TRUTH=1 node ports/n8n/suite.mts
     node ports/report.mts ports/work/n8n-baseline/measure-truth.jsonl ports/work/n8n/measure-truth.jsonl
 
-### Network wait — was a loss, now fixed to the websocket floor (results/report-time-rtt80-p2.txt)
+### Wall time and network wait — FIXED 2026-07-28 (history below for the method)
 
-Four arms — floor (RTT0) and shaped (RTT 80 ms) × baseline/ported — decomposed by
-`report-time.mts` as `net = dur(80) − dur(0)`, the only component transport can move.
-The port originally **added ~20% network wait** (median +740 ms) even as it cut bytes
-49%. Two fixes — the reseal folded into the ws upgrade and the boot GETs pre-fetched at
-the upgrade (below) — cut that to **+6%**. Over 618 tests passing in all four runs:
+The regression below is CLOSED by the gateway browse advisory (TIERLESS_BROWSE_OVER,
+default 1 MB): the gateway learns any GET whose JSON reply exceeds the threshold and
+declares it in later hellos; autoSession returns those paths to stock browser fetch.
+On n8n the sole such path is `/rest/community-node-types` — 12.66 MB of plaintext per
+session hauled through the renderer main thread as ONE ws frame (decode + deliver +
+persist mid-mount-storm), where stock streams 1.74 MB compressed off-thread. That was
+the whole "~1.1 s per session" boot tax. Full floor pair with the advisory
+(`results/floor-adv/`, chunk-major so both arms of each chunk share box state):
 
-                                           PRE-FIX                    FIXED (P2)
-    floor (compute/render, unimprovable)   4428 ≈ 4381 s              4441 ≈ 4402 s   (isolation clean)
-    network-wait pool     baseline->ported 1903 -> 2286 s (+20%)      1914 -> 2029 s (+6%)
-    median per-test net wait               2946 -> 3686 ms (+740)     2946 -> 3211 ms (+265)
+    673 pairs   wall 65.6 -> 65.6 min (-0.0%)   median 0 ms     (was +12.4%, +1033 ms)
+    editor chunk alone: -0.8% to -1.8%, median -25 to -112 ms across two same-box pairs
 
-**The aggregate loss inverts on the tests that are actually network-bound.** Ranking the
-618 tests by *baseline* net wait (the workload's own measure, independent of the port) and
-cutting the top decile — 62 tests, netB ≥ 6020 ms — the port is **faster**: 510 → 485 s, a
-**+5%** win where the −6% is a loss (median 7094 → 7026 ms). The reason is the crossover: the
-socket handshake is a fixed per-context cost, so it's a large *fraction* of a test that barely
-touches the network (dragging the compute-heavy 90% of the suite negative) but a small one on a
-network-bound test, where the 49% byte cut and the eliminated CORS preflights win outright. A
-port that pays a fixed transport tax and returns a per-byte/per-round-trip saving *should* look
-exactly like this. `report-time.mts` prints this decile for every port.
+How it was found: per-test request timelines (report-timeline.mts) showed dDur~0 on
+every path (nothing served slower) but a 1.4-1.9 s ISSUE-TIME shift opening between
+nodes.json-end and workflows/new; the only >100 KB session frames were
+community-node-types; per-process CPU accounting acquitted box saturation and put
++0.8 s/test in the renderer bucket. Two measurement retractions from the same hunt:
+an editor-only rebuild silently ships the stale @n8n/rest-api-client dist (ablations
+must rebuild the dep and VERIFY the bundle), which voided the conditional:false
+ablation's "+18.7% without cache" reading; and a container restart splitting a pair
+across box states (~17% suite-wide drift) manufactured +20% until both arms re-ran on
+one box.
 
-**The residual +6% is 86% the websocket handshake, paid once per real session.** The
-excess pool is 115 s / 618 tests = 187 ms/test. A websocket needs its own TCP + upgrade
-(2 RTT = 160 ms at 80 ms) regardless of origin — that is 99 s (86%) of the 115 s, paid
-**per fresh browser context**. The e2e harness gives every test a fresh context, so it
-pays the handshake 618×; a real long-lived session pays it **once**. So the harness
-number overstates the loss: on the persistent socket a real session runs at ~parity on
-wait with the 49% byte win. Over **ws-over-H2** (`docs/transports.md`) the handshake halves
-again — a ws colocated on the app's H2 origin **coalesces onto the page's warm connection**
-and pays 1 RTT (the Extended CONNECT stream), not 2 (measured: transport-bench 167→84 ms).
-So over H2-on-both-with-colocation the 99 s handshake term is ~49 s and the pool excess is
-~66 s (**~+3%**); plain ws over separate origins is the fallback floor these numbers assume.
-(This is the one case where colocation matters: for *plain* ws it buys ~0 — a plain ws needs
-its own TCP+upgrade to any origin — but for ws-over-H2 colocation is exactly what makes the
-socket coalescible, worth that 1 saved RTT.) The remaining 17 s
-(14%) is a handful of workflow-ID/project-specific editor GETs (`/rest/workflows/:id`,
-`.../exists`, `credentials/for-workflow?projectId=`) that a static preboot manifest can't
-cover — the IDs are generated per test, unknown at the upgrade — and they multiplex (~1
-RTT). The boot fan-out itself is fully covered: 13/16 editor boot GETs join the preboot
-buffer (`capture-editor.mts`), all 18 home boot GETs join.
+### The regression as it stood (2026-07-20/25; kept for the diagnostic method)
 
-The two fixes, proven (results/boot-setup.txt, per-context boot timing @ RTT80):
+The one defensible timing comparison on this rig is a back-to-back same-epoch
+floor pair (single runs of this 1.5 h suite swing by minutes across container
+epochs — the same instrument lesson as vikunja and strapi, and this suite is
+too long for a medians-of-3 matrix between restarts):
+
+    RTT-0 floor wall   88.5 min stock -> 95.9 min ported   (8% SLOWER)
+    per-test median    +778 ms ported (quartiles +2 / +778 / +1333)
+
+**RE-TESTED 2026-07-25 and it STANDS** (`results/floor-wall.txt`; chunked arms, no
+counting relay, pass-parity gated, 672 pairs, single run per arm):
+
+    floor wall (sum of per-test)  70.2 min stock -> 79.6 min ported  (+13.3%)
+    touch the session    552 tests  median +1095 ms  (q25 +520 / q75 +1459)
+    NEVER touch it       120 tests  median    +2 ms  (q25  -14 / q75   +17)   <- CONTROL
+
+The control is what makes this readable: tests the port does not serve sit at +2 ms, so
+there is no machine-level bias and the whole regression is specific to served tests at
+~1.1 s each — the same per-session figure as the original diagnosis.
+
+It is UNCHANGED by everything landed since: the gateway fixes (re-serialization,
+`upstreamIdentity`, raw-body passthrough) that a microbenchmark priced at ~390 ms per
+crossing on an 8.9 MB payload, and the removal of the nodes.json double-fetch from both
+arms. The honest reading is that the gateway CPU was never on the CRITICAL PATH — it
+overlapped browser rendering, so deleting it shortened nothing. A microbenchmark showing
+a component is expensive does not show it is what you are waiting for; only the arm pair
+does. Whatever costs the ~1.1 s is still unidentified, and the earlier phase work
+narrowed the search without closing it.
+
+The slowdown is entirely SESSION BOOT, measured by correlation: grouping the
+same tests by their session count (from the truth arm's ws quantum), the floor
+delta is −5 ms at zero sessions, +1.1 s at one, +2.8 s at two, +3.4 s at
+three — ~1.1 s per fresh-page session, parity without one. This retracts the
+old cut's floor-parity/wall-win numbers along with the byte headline (same
+contaminated baseline artifact), and it is a REGRESSION against the old cut's
+own boot-latency study (boot crossings 19 -> 1, floors at parity) — the
+packaged autoSession path re-pays a boot cost the hand-rolled port had
+eliminated. DIAGNOSED (2026-07-20, phase-instrumented single-test runs, both
+arms): no tierless queueing or correctness defect — the readiness gate costs
+0-7 ms, preboot joins return in 0-5 ms, and crossings on a QUIET page run at
+parity with stock direct HTTP (e.g. the workflow-run POST: 69-97 ms ported vs
+87 ms stock). The ~1.1 s is crossings that land inside the boot render-storm
+window paying 2-5x CPU contention on this shared box (browser main-thread
+decode + the gateway hop + a backend whose editor endpoints already cost
+100-200 ms each) — amplified by an irony: the instant preboot join starts the
+mount storm EARLIER, so the editor fetches land inside it, where stock's
+slower boot staggered them apart. Burst coalescing was A/B-tested here and is
+neutral (the expensive crossings are sequential dependents, not coalescible
+bursts — n8n confirms the vikunja default-off verdict). Gateway GET coalescing
+(`--coalesce-get /rest/community-node-types`) is likewise NEUTRAL on this spec,
+for a reason worth recording: the workflows-list spec's three cold fetches of
+that 12.4 MB payload (16.4 s / 18.6 s / 13.1 s, overlapping) belong to three
+different n8n USERS — visible as distinct personal projectIds — so only the two
+that shared a user joined, and the third could not. 10 crossings on the path,
+9 upstream fetches, 2.1 min wall in both arms. Coalescing keys on (path,
+credential) and cannot do better; a cross-credential join is a different and
+stronger claim about the endpoint (that its body does not vary by user) and is
+not what this flag asserts. Remaining candidates are scheduling-shaped
+(off-main-thread decode, crossing priority) and live on the roadmap; the
+harness pays this per test, a real session pays it once per page. The RTT-80 arms exist (results/rtt80-*.jsonl) but span a restart; their
+decomposition is not quoted.
+
+Structural notes that survive the retraction: the harness pays every per-session
+cost once PER TEST (fresh context), where a real long-lived session pays it once —
+harness numbers are the worst case for any per-session tax. Over **ws-over-H2**
+(`docs/transports.md`) the socket handshake itself halves — a ws colocated on the
+app's H2 origin coalesces onto the page's warm connection and pays 1 RTT, not 2
+(measured independently: transport-bench 167 -> 84 ms).
+
+The boot-latency mechanisms, built and measured on the original cut
+(results/boot-setup.txt, per-context boot timing @ RTT80) and still shipped:
 
 - **Reseal folded into the ws upgrade** — the gateway seals THIS socket's cookie at the
   upgrade and hands the blob back in an unsolicited `hello`, so the startup blob rides the
@@ -231,13 +307,10 @@ The two fixes, proven (results/boot-setup.txt, per-context boot timing @ RTT80):
 
 Both fixes are ON by default (boot.mts); each is env-toggleable
 (`TIERLESS_HELLO_AUTH`, `TIERLESS_PREBOOT`) so a run can isolate its contribution.
-
-Reproduce:
-
-    TIERLESS_RTT_MS=80 node ports/n8n/suite.mts --baseline
-    TIERLESS_RTT_MS=80 node ports/n8n/suite.mts                 # P2 default (both fixes on)
-    node ports/report-time.mts results/floor-baseline.jsonl results/floor-ported-p2.jsonl \
-                               results/rtt80-baseline.jsonl results/rtt80-ported-p2.jsonl
+On the re-cut, the preboot join is verified serving (a logged run shows zero
+manifest paths crossing; bytes are invariant under the ablation) — yet the
+~1.1 s/session floor cost stands. Whatever re-introduced it is the open item
+above, not these mechanisms' design.
 
 ## Reproduce
 
@@ -344,3 +417,140 @@ stage, which is blocked on the auth-rotation requirement above.
 Sandbox caveat for rebuilds: turbo trusts stale hashes on the no-git recipe
 tree after patch(1) edits — rebuild the ported frontend with
 `turbo run build --filter=@n8n/rest-api-client --filter=n8n-editor-ui --force`.
+
+## Re-cut on the packaged surface (2026-07-16 — patches apply; runtime verification pending)
+
+986 → 91 patch lines. The port is ONE patch again, now on the packaged surface:
+
+    patches/0001-tierless-auto-session.patch (56)  utils.ts: autoSession + axiosAdapter in the one
+                                                   request() options builder (same-origin crosses,
+                                                   api.n8n.io stays direct — the execFor default),
+                                                   plus the vestigial-withCredentials quirk hunk.
+                                                   Cookie authority, the force-browser seam, and
+                                                   the ws-URL convention all come from autoSession.
+    patches/0003-local-lane-queue-gating.patch (16)  SEMANTIC: upstream's own container-only tag,
+                                                   missing on one suite (unchanged)
+    patches/0004-template-name-race.patch (19)     SEMANTIC: the one interleaving accommodation
+                                                   from the old 620-line waits patch — everything
+                                                   else was mechanical and now rides the wrapper
+
+The 620-line waits patch, the reporter copy, and the 106-line route-recorder patch are
+gone: the suite runs through the generated `--config` wrapper (ports/pw-wrapper.mts),
+which patches their playwright-core Page class — waits AND route() recording — and
+attaches the packaged reporter. gateway.mts is retired for `tierless gateway
+--cookie-authority` on :5780 (page+100); the boot levers (preboot manifest,
+hello-auth ablation, GET logging) are CLI flags/envs now.
+
+VERIFIED in this sandbox (2026-07-16): both variants built; floor arms over the
+wait-heavy subset (executions filter, editor execution incl. request-payload captures,
+templates) — **25 tests per arm, identical ids, EXACT status parity: 19 passed /
+5 skipped / 1 failed on both**, the failure arm-symmetric (a templates-page visibility
+flake, identical on stock). Wire-truth smoke: 2/2 passed with 29.6 KB of real
+session-ws bytes. Two findings from the verification: this suite's playwright (1.60)
+SEALS the client classes, so the waits ride the suite's own fixture seam (test patch
+0002, ~10 lines — the wrapper degrades gracefully and says so); and upstream's
+frontend webServer entry misses the SKIP guard its backend entry has (test patch 0005,
+15 lines, semantic). Total: 986 → 134 patch lines, one 56-line port patch.
+
+RE-MEASURED on this cut (2026-07-20): the full six-arm drive plus a same-epoch
+floor pair. Behavior holds (661 pass-parity pairs, crossings verified at the
+gateway); the wire and wall numbers above are this cut's — including the byte
+retraction and the open ~1.1 s/session boot regression, which is the next
+tierless work item, not a caveat on the data.
+
+## The wire budget (2026-07-23, results/wire-budget.txt)
+
+Per-path attribution for a full arm-pair (TIERLESS_WIRE_BUDGET=1: HTTP-message
+bytes per request behind the counting relay, the gateway's per-message session
+log, ports/wire-budget.mts) — built because the +8% was previously attributed
+by aggregate ratios, wrongly. Arm totals this pair (conditional crossings on):
+5,958 MB stock vs 6,214 MB ported TCP-true (+4.3%; baseline had an elevated 46
+failures this run — arm-level totals, not pass-parity-gated). Attribution
+reconciles within 2.2% of TCP on the stock arm.
+
+**SUPERSEDED for bytes (2026-07-25, `results/remeasure/`).** Re-driven as a
+pass-parity-gated arm pair after (a) the gateway fixes — re-serialization,
+`upstreamIdentity`, raw-body passthrough, ~390 ms/crossing at node-types size —
+and (b) removing the nodes.json double-fetch confound from BOTH arms
+(`commonPatches/0006`). 736 tests per arm, 553 comparable pairs:
+
+    total bytes   6.132 GB stock -> 6.095 GB ported   (-37 MB, -0.60%)
+
+read from the INDEPENDENT instruments — the per-path HTTP log for everything the
+browser fetched, plus the gateway's ws counter — NOT by summing per-test deltas
+(see the attribution note below). Pass-parity-gated per-test sums put the same
+pair at +0.17% (median per-test +2.2%); both readings are parity within 1%, and
+the arm-level figure is the one comparable to the +4.3% above.
+
+So the byte regression is **+4.3% -> parity (-0.6% to +0.2% depending on
+basis)**, and the +294 MB nodes.json term is gone by construction (both arms now
+fetch it once per page). The old figure was never all tierless: most of it was an
+upstream race the port amplified.
+
+ATTRIBUTION, and why the arm-level figure is the honest one. Five pairs reported
+ZERO bytes in one arm and ~9 MB in the other, which cannot be real — a test does
+not load an app page in one arm and use no bytes in the other. Chasing those five
+found the actual defect: the reporter took two INDEPENDENT counter reads per test
+(`onTestBegin`, `onTestEnd`), so traffic in the gap BETWEEN tests belonged to
+nobody and was silently dropped from per-test sums. Measured against the
+independent HTTP log, that lost **155 MB of 6.13 GB on the stock arm (2.53%) and
+64 MB of 5.25 GB on the ported arm (1.21%)** — an asymmetry an order of magnitude
+larger than the arm difference being measured, and biased AGAINST the port.
+Fixed: the reporter now CHAINS snapshots (each test's opening read is the previous
+test's closing one), so the sum of deltas is exactly the counters' total movement;
+jitter can move bytes between neighbours, conservation holds
+(`test/probes/playwright-reporter.mts`). `ports/report.mts` also excludes and
+lists one-sided zeros, on the same discipline as pass-parity. The n8n numbers
+above are read from the independent instruments and so predate none of this.
+
+WALL TIME IS NOT RE-MEASURED HERE: a
+wire-truth+budget arm puts two userspace relay hops on the app origin and a
+third on the session socket, which only the ported arm uses for data — an
+asymmetric instrument cost (this run reads +23%, against +8% for the
+uninstrumented floor arms, and the difference is the relay, not the port).
+The +8% floor figure below still stands unrefreshed; re-testing it needs floor
+arms with no counting relay.
+
+What the older budget table says:
+
+- `/rest/community-node-types` is at wire parity now: 832 MB stock HTTP over
+  **484 fetches** vs ~840 MB deflated session. (The earlier "197 stock
+  fetches" arithmetic was wrong; the count is 484.)
+- **The dominant remaining term never touches the session**:
+  `/types/nodes.json`, plain browser HTTP in BOTH arms — 805 full 200s
+  (1,174 MB) stock vs **1,007 full 200s (1,467 MB) ported: +294 MB from 202
+  extra downloads**, zero 304s either arm. CAUSE ESTABLISHED (2026-07-23):
+  an UPSTREAM double-fetch race the port's boot contention amplifies. Two of
+  their callers guard the fetch with an emptiness check and share no
+  in-flight promise (`loadNodeTypesIfNotLoaded` at app boot;
+  `initializeData`'s `allNodeTypes.length === 0` at canvas init —
+  useWorkflowInitialization.ts): any page where the second check lands
+  before the first fetch's 12 MB parse+ingest completes downloads the
+  1.46 MB twice. Stock hits that window on 25% of nodes.json pages (150
+  double-fetch pairs — the race is theirs); the ported arm's boot-window
+  CPU contention (the wall-time finding above) stretches parse+ingest and
+  hits it on 54% (342 pairs). Retry-loop theory refuted from the log: 491
+  of 492 pairs have byte-identical full-size members — nothing for their
+  retry (which fires only on malformed bodies) to act on. Caveat: the
+  overlapping-starts observation itself wasn't captured (a bare page
+  doesn't reproduce the fetch; suite-like state is needed) — the mechanism
+  rests on the code shape, the window statistics, and the refuted
+  alternative. Upstream fix is one shared in-flight promise; port-side,
+  this is the boot-contention roadmap item wearing a second costume:
+  BOTH remaining n8n regressions (wall +8%, bytes +294 MB) now trace to
+  the same root.
+- Hello/preboot cargo: 242 MB plaintext across sessions (nearly all preboot
+  envelopes; ~60-90 MB deflated on the wire) against partially-displaced boot
+  GETs — second-order, not the headline the preboot-over-delivery hypothesis
+  expected. SETTLED by ablation (2026-07-25, `drive-preboot-ab.sh`, 3 runs per
+  arm, wire-truth, pass-parity 9/10 — `results/preboot-ab.txt`): that cargo is
+  not waste, it is CONSUMED. Turning preboot off (`TIERLESS_PREBOOT=0`) saves
+  only **0.08 MB of ws bytes over 9 sessions — ~9 KB/session, 1.3% of session
+  ws bytes, 0.05% of the spec's total wire bytes** — against a 0.02 MB
+  within-arm spread. The difference IS the unconsumed cargo by construction:
+  whatever the page actually wants is paid in both arms, as hello cargo or as
+  crossings. Preboot over-delivery is real and negligible, and it does not
+  explain the +6.8%. It is also free in wall time at RTT0 (-0.2 s, inside a
+  14.5 s spread), so the RTT80 boot win costs nothing when latency is absent.
+- The rebuilt editor's asset chunks pair off against stock's (+2-4 MB per
+  tierless-bearing chunk); roughly a wash.

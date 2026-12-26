@@ -42,6 +42,7 @@ export type TraceRecord =
     hop: number;
     seq: number;
     outcome: "done" | "error";
+    entry?: string;
 };
 export type TraceSink = (record: TraceRecord) => void;
 /** Argument FEATURES, never values: numbers stay (they are structure — a row count),
@@ -66,13 +67,15 @@ export interface Recorder {
     flagOf(stack: {
         [k: string]: unknown;
     }[]): TraceFlag | null;
+    /** `bytes` overrides the measured result size: -1 records a touch with no size sample
+     *  (a borrowed-service call noted at its park, before it settles). */
     res(stack: {
         [k: string]: unknown;
     }[], req: {
         name: string;
         tier: string;
         args: unknown[];
-    }, result: unknown): void;
+    }, result: unknown, bytes?: number): void;
     /** The continuation is crossing: bump the stack-carried counters FIRST (the shipped wire
      *  must carry them so the receiving tier's records sort after this one), then encode via
      *  the thunk, then sink the crossing record with the pre-bump ids and the exact shipped
@@ -96,6 +99,24 @@ export interface RecorderOpts {
 }
 export declare function makeRecorder({ rate, force, sink }: RecorderOpts): Recorder;
 /** Collect records in memory (tests, small runs). Real deployments pass their own sink (e.g. JSONL appends). */
+/** A profiling page's sink: records batch to `url` (POST, newline-delimited JSON).
+ *  A COMPLETED run (its `end` record) sends at once — a test harness closes the page with
+ *  no pagehide, so anything left for the periodic flush was lost: a 14-test Keycloak spec
+ *  delivered 1 record of dozens. Otherwise `flush` (the caller's interval and pagehide)
+ *  and a 100-record threshold send.
+ *
+ *  A lost batch must not go silent: an incomplete run that still delivers its `end`
+ *  record would teach buildProfile a FALSE trajectory. One request is in flight at a time
+ *  (a later batch must not land while an earlier one is failing); failed ones requeue at
+ *  the front, bounded; past the bound the page's remaining records drop WITH their end markers, so
+ *  runs read incomplete, not wrong. */
+export declare function httpTraceSink(url: string, { fetch: fetchImpl }?: {
+    fetch?: typeof fetch;
+}): {
+    sink: TraceSink;
+    flush(): void;
+    settled(): Promise<void>;
+};
 export declare function memorySink(): {
     sink: TraceSink;
     records: TraceRecord[];
@@ -142,6 +163,14 @@ export declare function buildProfile(records: TraceRecord[], bundle: string): Pr
 /** Accept a profile only for the exact bundle it was traced against — a stale profile does
  *  not miss, it silently MISATTRIBUTES (a pc renumbered by an edit inherits another site's
  *  whole trajectory history). Mismatch ⇒ null ⇒ the greedy/cold floor. */
+/** Can a profile keyed on a MERGED app world ("merged:" + sorted per-module BUNDLE_HASHes,
+ *  ports/build-profile.mts) drive the modules loaded so far? A code-split app never loads
+ *  every compiled module on one page, so waiting for the exact merged key left Keycloak's
+ *  comparison runs on the fetch arm forever. A site can only fire in a module that has
+ *  loaded, so it is enough that every LOADED module is one the profile was built from:
+ *  "ok" when they all are, "pending" before any loads, "refuse" as soon as one isn't — a
+ *  module the profile never saw means a different build, and nothing may be misattributed. */
+export declare function profileCovers(profile: Profile | null | undefined, loaded: string[]): "ok" | "pending" | "refuse";
 export declare function loadProfile(profile: Profile | null | undefined, bundleHash: string | undefined): Profile | null;
 export interface Decision {
     choice: "migrate" | "fetch";

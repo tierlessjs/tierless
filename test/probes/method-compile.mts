@@ -57,6 +57,7 @@ const drive = (entry: string, args: unknown[]): unknown => {
     if (r.op === "return") { stack.pop(); if (!stack.length) return r.value; (stack[stack.length - 1] as { ret?: unknown }).ret = r.value; }
     else if (r.op === "call") stack.push({ fn: r.fn, pc: 0, args: r.args });
     else if (r.op === "throw") throw r.value;
+    else if (r.op === "check") continue;
     else { seen.push({ name: r.name, args: r.args }); (stack[stack.length - 1] as { ret?: unknown }).ret = ENVELOPE; }
   }
   throw new Error("did not terminate");
@@ -88,6 +89,35 @@ const got = routed as { prog: string; self: unknown; args: unknown[] } | null;  
 check("bound stub routes (program, this, args)", got !== null && got.prog === "Svc$getAll" && got.self === inst3 && JSON.stringify(got.args) === '[{"page":5}]');
 check("bound path result matches original semantics", out3.length === 2 && out3[1].tagged && inst3.totalPages === 3);
 
+// ---- a NESTED closure's local stays its own const — never a frame slot ------------------
+// vikunja's getBlobUrl shape: after the tier call, the return value is built inside a
+// Promise executor with its own `const reader`. The old declaration rewrite hoisted that
+// declaration to `F.reader = …` while the scope-checked identifier pass (correctly) left
+// its READS bare — every SVG blob crashed with "reader is not defined". The nested local
+// must survive intact, and must NOT clobber a same-named frame local.
+{
+  const { code: codeN, meta: metaN } = compile(`"use tierless";
+export class N {
+  async m(u) {
+    const label = "L";
+    const response = await this.http.get(u);
+    return new Promise((res) => { const label = response.body + ":" + "inner"; res(label); }).then((x) => x + ":" + label);
+  }
+}`, { resources: { "this.http": "server" }, filename: "n.js" });
+  check("nested-local method compiles", metaN.methods[0]?.program === "N$m", JSON.stringify(metaN.methods));
+  const dirN = mkdtempSync(join(tmpdir(), "tln-"));
+  writeFileSync(join(dirN, "n.mjs"), codeN);
+  const modN = await import(pathToFileURL(join(dirN, "n.mjs")).href);
+  const stackN: Array<Record<string, unknown>> = [{ fn: "N$m", pc: 0, args: [{}, "/u"] }];
+  let outN: unknown;
+  for (let i = 0; i < 100; i++) {
+    const r = modN.PROGRAMS[(stackN[stackN.length - 1] as { fn: string }).fn](stackN[stackN.length - 1]);
+    if (r.op === "return") { outN = r.value; break; }
+    (stackN[stackN.length - 1] as { ret?: unknown }).ret = { status: 200, headers: {}, body: "B" };
+  }
+  check("nested executor local resolves (no bare read of a hoisted name, no frame clobber)", await outN === "B:inner:L", String(await outN));
+}
+
 // ---- awaited member calls compile into dynamic parks; only bare awaits reject ------------
 const { meta: meta2 } = compile(`"use tierless";
 export class W { async m() { await Promise.resolve(1); const r = this.http.get("/x"); return r; } }`,
@@ -98,6 +128,23 @@ const { meta: metaBare } = compile(`"use tierless";
 export class V { async m(p) { await p; const r = this.http.get("/x"); return r; } }`,
 { resources: { "this.http": "server" }, filename: "v.js" });
 check("a BARE await (no call to dispatch on) still rejects with the reason", metaBare.methods.length === 1 && metaBare.methods[0].program === null && /awaits a non-resource/.test(metaBare.methods[0].error || ""), JSON.stringify(metaBare.methods));
+
+// ---- optional member access whose property name collides with a frame local -------------
+// The frame rewrite (locals -> F.x) must skip the non-computed property position of an
+// OPTIONAL member too: `r.data?.type` with a local `type` corrupted the AST before the
+// Optional-chain property shadowing a frame local COMPILES (property position is
+// excluded from the frame rewrite, both member forms). History, because it is a
+// cautionary tale: the pre-guard compiler CRASHED here (babel builder error, safe
+// fallback); the guard fix let it compile and vikunja's auth boot broke — but ablation
+// plus a twin-auth audit showed the compiled program was INNOCENT: the chain migrated
+// to a session twin constructed with token: null (gateway never plumbed the upgrade
+// bearer), so getToken() returned null and the method silently early-returned. The
+// transport fix lives in bin/tierless.mts (bearerFromUpgrade -> makeTwins).
+const { code: codeOpt, meta: metaOpt } = compile(`"use tierless";
+export class O { async m(id) { const type = "x"; const r = this.http.get("/a/" + id); const t2 = r.data?.type; return t2 + type; } }`,
+{ resources: { "this.http": "server" }, filename: "o.js" });
+check("optional member property colliding with a local compiles", metaOpt.methods.length === 1 && metaOpt.methods[0].program === "O$m", JSON.stringify(metaOpt.methods));
+check("the property stayed a plain name; the local reads rewrote to the frame", /\?\.type/.test(codeOpt) && /F\.type/.test(codeOpt));
 
 // ---- super use stays uncompiled with a reason -------------------------------------------
 const { meta: meta3 } = compile(`"use tierless";

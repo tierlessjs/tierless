@@ -22,12 +22,19 @@
 import { createRequire } from "node:module";
 import { writeFileSync, mkdirSync, readFileSync, appendFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { WS_PATH } from "./ws-path.mjs";
 import type { Server as HttpServer } from "node:http";
 import type { SidecarClient } from "./api/sidecar.mjs";
 
 const require = createRequire(import.meta.url);
+// this package's own root: never an app module. A port links tierless from outside
+// node_modules, so without this the auto compile took the RUNTIME for app code — with
+// closures on it compiled host.mjs, whose module-init bindMethods call then ran inside
+// the runtime's own import cycle (keycloak: "Cannot access APP_MERGED before
+// initialization", a console that never rendered).
+const OWN_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url))) + path.sep;
 
 const DIRECTIVE = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*["']use tierless["']\s*;?/;
 
@@ -120,25 +127,36 @@ export interface TierlessPluginOptions {
    *  top-level class methods with tier calls compile into PROGRAMS. The kept classes run
    *  untouched; compiled methods route through the session's fetch arm (frame and
    *  instance stay in the browser; `this.http.*` requests are served by the preview
-   *  gateway's twin against apiUrl). No shadow modules, no route table. */
-  compile?: string[];
+   *  gateway's twin against apiUrl). No shadow modules, no route table.
+   *
+   *  `"auto"`: eligibility is the COMPILER'S, not a hand list — every app module that
+   *  contains one of the two forms the compiler carries (top-level named classes,
+   *  Pinia setup stores) is run through the same pipeline, and included exactly when
+   *  at least one method compiled. Sound by construction: an uncompiled method stubs
+   *  to its original, an unbound bundle behaves stock, a park with no twin bounces
+   *  home, and §6 placement prices whether a compiled chain ever migrates. A build
+   *  artifact (`<serverOutDir>/tierless.compile-coverage.json`) records what compiled
+   *  and what didn't, with the compiler's own per-method reasons — commit evidence,
+   *  not a curated list. */
+  compile?: string[] | "auto";
   /** App module exporting `makeTwins({token, apiUrl})` and stamping its TWIN_CLASSES
    *  (docs/migrate-arm.md "twins and correctness"). Imported by the browser build for
    *  the prototype stamps; esbuild-bundled for the gateway, which constructs the twins
    *  per session — a migrated chain then settles its method calls server-side on REAL
    *  instances of the app's own classes, and their state changes ride the reply home. */
   twins?: string;
-  /** Module ids (as the app imports them, e.g. '@/message') to STUB in the twins server
-   *  bundle: browser-bound modules a twinned class's FILE drags in but its methods never
-   *  touch (toast helpers, the router). Stubbed as a runtime Proxy of no-op functions —
-   *  loading succeeds, and any twin-path call into one is a loud runtime error to audit. */
+  /** Module ids (as the app imports them, e.g. '@/message') to STUB in the server bundles
+   *  (the twins module and the compiled machines): browser-bound modules a twinned
+   *  class's file, or module code a machine calls by name, drags in but never touches off
+   *  the browser (toast helpers, the router). Stubbed as a runtime Proxy of no-op functions —
+   *  loading succeeds, and any server-side call into one is a loud runtime error to audit. */
   twinsStubs?: string[];
 }
 export interface TierlessPlugin {
   name: string;
   enforce: "pre";
   transform(code: string, id: string): Promise<{ code: string; map: null } | null> | { code: string; map: null } | null;
-  configResolved(config: { root?: string; resolve?: { alias?: Array<{ find: string | RegExp; replacement: string }> } }): void;
+  configResolved(config: { root?: string; resolve?: { alias?: Array<{ find: string | RegExp; replacement: string }> }; build?: { ssr?: boolean | string } }): void;
   buildStart(): void;
   writeBundle(): void;
   resolveId(id: string): string | undefined;
@@ -174,8 +192,11 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
   } = opts;
 
   const isTierlessModule = (code: string): boolean => DIRECTIVE.test(code);
-  const hasCompile = !!(compileList && compileList.length);
+  const autoCompile = compileList === "auto";
+  const hasCompile = autoCompile || !!(compileList && compileList.length);
   let compileTargets = new Set<string>();       // absolute paths, resolved once root is known
+  // per-module compile outcomes (auto AND explicit): the coverage artifact's content
+  const coverage = new Map<string, { compiled: boolean; methods: Array<{ class: string; method: string; program: string | null; error?: string }>; error?: string }>();
   let sidecar: SidecarClient | null = null;
   const machines = new Map<string, { code: string; imports: string[] }>();  // moduleId -> compiled server machine + its relative imports
   // wire id -> the machine-only server module for a compiled APP file (meta.serverCode) +
@@ -185,6 +206,103 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
   const appMachines = new Map<string, { code: string; resolveDir: string }>();
   let root = process.cwd();                     // Vite root, captured in configResolved (for the build emit path)
   let aliases: Record<string, string> = {};     // string finds from Vite's resolved alias, for the server-machine bundle
+  // module code by name (transform.cts moduleCode): an import a component closure calls
+  // is a free reference only when the module it resolves to, with its whole graph, can
+  // load on the gateway — no UI code (a .tsx/.jsx file, react, a UI kit) reachable from it,
+  // listed browser-bound modules stubbed, assets empty. Judged by an esbuild metafile
+  // probe of the resolved file, once per file per build.
+  const serverSafe = new Map<string, boolean>();
+  const serverSafeWhy = new Map<string, string>();   // for TIERLESS_DEBUG_MODULECODE: why a file was judged unsafe
+  const UI_INPUT = /\.(tsx|jsx|vue|svelte)$|(?:^|\/)node_modules\/(?:react|react-dom|react-router|react-router-dom|@patternfly|@mui|@chakra-ui|antd|vue|svelte)(?:\/|$)/;
+  // the SYNC API, a child process per call: Vite stops esbuild's shared async service
+  // mid-build, and a probe on it would answer "service stopped" (judged unsafe). Stubs are
+  // aliases to an empty module (esbuild plugins need the async API), as the real bundles'.
+  let probeStub: string | undefined;
+  const isServerSafe = (rid: string): boolean => {
+    const hit = serverSafe.get(rid); if (hit !== undefined) return hit;
+    let safe = false;
+    try {
+      const esbuild = createRequire(path.join(root, "package.json"))("esbuild") as { buildSync: (opts: object) => { metafile: { inputs: Record<string, unknown> } } };
+      if (!probeStub) { probeStub = path.join(os.tmpdir(), `tierless-probe-stub-${process.pid}.cjs`); writeFileSync(probeStub, "module.exports = {};\n"); }
+      const res = esbuild.buildSync({
+        entryPoints: [rid], bundle: true, write: false, metafile: true, format: "esm", platform: "node", target: "es2022",
+        alias: { ...aliases, ...Object.fromEntries(twinsStubs.map((id) => [id, probeStub])) }, loader: Object.fromEntries(ASSET_EXTS.map((ext) => [ext, "empty"])), external: ["tierless", "tierless/*"], logLevel: "silent",
+      });
+      const ui = Object.keys(res.metafile.inputs).find((f) => UI_INPUT.test(f));
+      safe = !ui;
+      if (ui) serverSafeWhy.set(rid, "reaches " + ui);
+    } catch (e) { safe = false; serverSafeWhy.set(rid, "build: " + String((e as Error).message || e).split("\n")[0].slice(0, 160)); }   // unresolvable or unbundleable: not for the gateway
+    serverSafe.set(rid, safe);
+    return safe;
+  };
+  // SLICES (transform.cts sliceModule): an import whose module does NOT load whole on the
+  // gateway — a .tsx that exports helpers beside its components — may still give up the
+  // named exports a closure calls: each with only the module-level code it reaches, every
+  // import of that code a module that does load whole. The slice is written beside the
+  // probe stub and the machine's server module imports the names from it; the browser keeps
+  // importing the module itself. Per target file: its type-stripped source and which of
+  // its imports qualify; per (file, names): the slice.
+  const sliceTargets = new Map<string, Promise<{ code: string; imports: Map<string, { abs: string | null; safe: boolean }> } | null>>();
+  const slices = new Map<string, { names: string[]; server: string } | null>();
+  const IMPORT_RE = /^\s*import\s+(?:([^'";]*?)\s+from\s+)?["']([^"']+)["']/gm;
+  const sliceTarget = (ctx: any, rid: string): Promise<{ code: string; imports: Map<string, { abs: string | null; safe: boolean }> } | null> => {
+    let hit = sliceTargets.get(rid);
+    if (!hit) {
+      hit = (async () => {
+        try {
+          const esbuild = createRequire(path.join(root, "package.json"))("esbuild") as { transformSync: (code: string, opts: object) => { code: string } };
+          const code = esbuild.transformSync(readFileSync(rid, "utf8"), { loader: /\.[tj]sx$/.test(rid) ? "tsx" : "ts", format: "esm", target: "es2022", sourcefile: rid, jsx: "preserve" }).code;
+          const imports = new Map<string, { abs: string | null; safe: boolean }>();
+          for (const m of code.matchAll(IMPORT_RE)) {
+            if (imports.has(m[2])) continue;
+            const r = await ctx.resolve?.(m[2], rid, { skipSelf: true });
+            const abs = typeof r?.id === "string" && !r.id.startsWith("\0") ? r.id.split("?")[0] : null;
+            imports.set(m[2], { abs, safe: !!abs && isServerSafe(abs) });
+          }
+          return { code, imports };
+        } catch { return null; }                                    // unreadable or unparseable: no slice
+      })();
+      sliceTargets.set(rid, hit);
+    }
+    return hit;
+  };
+  const sliceFor = async (ctx: any, rid: string, names: string[]): Promise<{ names: string[]; server: string } | null> => {
+    if (!names.length || !/\.(m?[tj]s|[tj]sx)$/.test(rid) || /(?:^|\/)node_modules\//.test(rid)) return null;   // app source only: a package is taken whole or not at all
+    const key = rid + "\0" + [...names].sort().join(",");
+    const hit = slices.get(key); if (hit !== undefined) return hit;
+    let out: { names: string[]; server: string } | null = null;
+    const target = await sliceTarget(ctx, rid);
+    if (target) {
+      try {
+        const { sliceModule } = require("./transform.cjs") as { sliceModule: (src: string, names: string[], importOk: (source: string) => boolean) => { names: string[]; body: string; imports: Array<{ source: string; specifiers: Array<{ imported: string; local: string }> }> } | null };
+        const sl = sliceModule(target.code, names, (source) => !!target.imports.get(source)?.safe);
+        if (sl) {
+          const clause = (sp: Array<{ imported: string; local: string }>): string => {
+            const def = sp.find((x) => x.imported === "default"), ns = sp.find((x) => x.imported === "*"), named = sp.filter((x) => x.imported !== "default" && x.imported !== "*");
+            return [def?.local, ns ? "* as " + ns.local : null, named.length ? "{ " + named.map((x) => (x.imported === x.local ? x.local : x.imported + " as " + x.local)).join(", ") + " }" : null].filter(Boolean).join(", ");
+          };
+          const dir = path.join(os.tmpdir(), `tierless-slices-${process.pid}`);
+          mkdirSync(dir, { recursive: true });
+          const server = path.join(dir, shortHash(key) + ".mjs");
+          writeFileSync(server, `// tierless slice: ${sl.names.join(", ")} of ${path.relative(root, rid)} with the module-level code they reach\n`
+            + sl.imports.map((im) => `import ${clause(im.specifiers)} from ${JSON.stringify(target.imports.get(im.source)!.abs)};\n`).join("") + sl.body + "\n");
+          out = { names: sl.names, server };
+        }
+      } catch { out = null; }
+    }
+    slices.set(key, out);
+    return out;
+  };
+  // a browser asset a module imports for its side (styles, images, fonts): nothing on the gateway
+  const ASSET_EXTS = [".css", ".scss", ".sass", ".less", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".woff", ".woff2"];
+  // A framework build (Nuxt) runs the SAME plugin object through two sequential Vite
+  // builds: client, then server (nitro/SSR). The machine world — compiled methods, the
+  // manifest, the coverage artifact — is the CLIENT build's: bindMethods routes through
+  // the browser session, and the manifest maps ids the BROWSER stamps on the wire. The
+  // server build must neither compile (its modules never bind a session) nor touch the
+  // client build's emitted artifacts (its empty writeBundle would overwrite the coverage
+  // and delete the manifest). Flipped per build in configResolved.
+  let ssrBuild = false;
 
   const SHIM_ID = "\0tierless-shim";
   // The shim virtual module: the compiled adapt-shim body plus this build's route table.
@@ -225,23 +343,69 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
       // server emit: the fetch arm never runs the machine server-side (handleExec only
       // needs the exec), which also sidesteps app-alias imports (@/…) in Node.
       const cleanId = id.split("?")[0];
-      if (hasCompile && compileTargets.has(path.resolve(cleanId))) {
-        // strip types with the APP's own esbuild (resolved from the Vite root, not from
-        // this package — under pnpm's strict linking we can't see the app's deps)
-        const appRequire = createRequire(path.join(root, "package.json"));
-        const esbuild = appRequire("esbuild") as { transformSync: (code: string, opts: object) => { code: string } };
-        const stripped = esbuild.transformSync(code, { loader: "ts", format: "esm", target: "es2022", sourcefile: cleanId });
-        const { compile } = require("./transform.cjs");
-        const { code: compiled, meta } = compile(stripped.code, { ...compilerOptions, resources: { "this.http": "server", ...(resources || {}) }, filename: id, preamble: "" });
-        for (const m of meta.methods) if (m.error) this?.warn?.(`tierless: ${m.class}.${m.method} kept original — ${m.error}`);
-        if (!meta.methods.some((m: { program: string | null }) => m.program)) { this?.warn?.(`tierless: ${id} is in compile[] but no method compiled`); return null; }
-        if (meta.serverCode) appMachines.set("m:" + shortHash(cleanId), { code: meta.serverCode, resolveDir: path.dirname(cleanId) });
-        const binder = [
-          `import { bindMethods as __tlBindMethods } from ${JSON.stringify(runtime)};`,
-          `export const __bundle = { PROGRAMS, __unwind, __bindTierlessMethods, BUNDLE_HASH, ...(typeof __slots === "undefined" ? {} : { __slots }) };`,
-          `__tlBindMethods(__bundle, { module: ${JSON.stringify("m:" + shortHash(cleanId))} });`   // wire id: a hash, not the ~85 B source path — it rides EVERY exec message (app modules resolve to the exec-only host, so any stable id works),
-        ].join("\n");
-        return { code: compiled + "\n" + binder + "\n", map: null };
+      const explicit = !ssrBuild && !autoCompile && hasCompile && compileTargets.has(path.resolve(cleanId));
+      // AUTO: candidacy is a cheap truthful prefilter — the forms the compiler carries
+      // (top-level classes, Pinia setup stores, and with compilerOptions.closures any
+      // module with an async function, for component/hook closures) — and INCLUSION is
+      // the compiler's own verdict below (at least one method compiled). Fail-safe: any
+      // error under auto records in the coverage report and the module runs stock.
+      const auto = autoCompile && !ssrBuild && !explicit &&
+        !id.startsWith("\0") && !cleanId.includes("node_modules") && !path.resolve(cleanId).startsWith(OWN_ROOT) &&
+        /\.(m?[tj]s|[tj]sx)$/.test(cleanId) && !isTierlessModule(code) &&
+        (/\bclass\s+[A-Za-z_$]/.test(code) || /\bdefineStore\s*\(/.test(code) || (!!compilerOptions.closures && /\basync\b/.test(code)));
+      if (explicit || auto) {
+        const rel = path.relative(root, cleanId);
+        try {
+          // strip types with the APP's own esbuild (resolved from the Vite root, not from
+          // this package — under pnpm's strict linking we can't see the app's deps)
+          const appRequire = createRequire(path.join(root, "package.json"));
+          const esbuild = appRequire("esbuild") as { transformSync: (code: string, opts: object) => { code: string } };
+          const loader = /\.[tj]sx$/.test(cleanId) ? "tsx" : "ts";
+          // jsx: "preserve" — JSX is the app's own React plugin's job (automatic runtime,
+          // fast refresh); lowering it here would emit React.createElement it never imports
+          const stripped = esbuild.transformSync(code, { loader, format: "esm", target: "es2022", sourcefile: cleanId, jsx: "preserve" });
+          const { compile } = require("./transform.cjs");
+          // module code by name: the import sources whose graphs can load on the gateway
+          // (unless the app set moduleCode itself)
+          let moduleCode = compilerOptions.moduleCode;
+          if (moduleCode === undefined) {
+            // each import source with the named exports this module takes from it
+            const specs = new Map<string, string[]>();
+            for (const m of stripped.code.matchAll(IMPORT_RE)) {
+              const named = /\{([^}]*)\}/.exec(m[1] ?? "")?.[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean) ?? [];
+              specs.set(m[2], [...(specs.get(m[2]) ?? []), ...named]);
+            }
+            const ok: Array<string | { source: string; names: string[]; server: string }> = [], why: string[] = [];
+            for (const [spec, named] of specs) {
+              const r = await this.resolve?.(spec, cleanId, { skipSelf: true });
+              const rid = typeof r?.id === "string" ? r.id.split("?")[0] : null;
+              if (rid && !rid.startsWith("\0") && isServerSafe(rid)) { ok.push(spec); continue; }
+              const sl = rid && !rid.startsWith("\0") ? await sliceFor(this, rid, named) : null;   // not whole: the named exports that stand alone
+              if (sl) ok.push({ source: spec, ...sl });
+              else why.push(`-${spec} (${rid ? serverSafeWhy.get(rid) ?? "unsafe" : "unresolved: " + JSON.stringify(r)})`);
+            }
+            moduleCode = ok;
+            if (typeof process !== "undefined" && process.env?.TIERLESS_DEBUG_MODULECODE) console.error(`tierless: moduleCode ${rel}: ${ok.length}/${specs.size} imports free — ${ok.map((x) => "+" + (typeof x === "string" ? x : x.source + "{" + x.names.join(",") + "}")).join(" ")} ${why.join(" ")}`);
+          }
+          const { code: compiled, meta } = compile(stripped.code, { ...compilerOptions, moduleCode, resources: { "this.http": "server", ...(resources || {}) }, filename: id, preamble: "" });
+          const some = meta.methods.some((m: { program: string | null }) => m.program);
+          coverage.set(rel, { compiled: some, methods: meta.methods });
+          if (explicit) for (const m of meta.methods) if (m.error) this?.warn?.(`tierless: ${m.class}.${m.method} kept original — ${m.error}`);
+          if (!some) { if (explicit) this?.warn?.(`tierless: ${id} is in compile[] but no method compiled`); return null; }
+          if (meta.serverCode) appMachines.set("m:" + shortHash(cleanId), { code: meta.serverCode, resolveDir: path.dirname(cleanId) });
+          const binder = [
+            `import { bindMethods as __tlBindMethods } from ${JSON.stringify(runtime)};`,
+            `export const __bundle = { PROGRAMS, __unwind, __bindTierlessMethods, BUNDLE_HASH, ...(typeof __slots === "undefined" ? {} : { __slots }) };`,
+            `__tlBindMethods(__bundle, { module: ${JSON.stringify("m:" + shortHash(cleanId))} });`   // wire id: a hash, not the ~85 B source path — it rides EVERY exec message (app modules resolve to the exec-only host, so any stable id works),
+          ].join("\n");
+          return { code: compiled + "\n" + binder + "\n", map: null };
+        } catch (err) {
+          // explicit list: a broken configured file should fail the build (unchanged);
+          // auto: never break a build that worked without it — record and run stock
+          if (explicit) throw err;
+          coverage.set(rel, { compiled: false, methods: [], error: String((err as Error).message || err).split("\n")[0] });
+          return null;
+        }
       }
       if (id.includes("node_modules") || !isTierlessModule(code)) return null;
       const { compile } = require("./transform.cjs");
@@ -261,15 +425,16 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
       return { code: compiled + "\n" + wrappers + "\n", map: null };
     },
 
-    configResolved(config: { root?: string; resolve?: { alias?: Array<{ find: string | RegExp; replacement: string }> } }): void {
+    configResolved(config: { root?: string; resolve?: { alias?: Array<{ find: string | RegExp; replacement: string }> }; build?: { ssr?: boolean | string } }): void {
+      ssrBuild = !!config?.build?.ssr;
       if (config?.root) root = config.root;
-      compileTargets = new Set((compileList || []).map((p) => path.resolve(root, p)));
+      compileTargets = new Set(Array.isArray(compileList) ? compileList.map((p) => path.resolve(root, p)) : []);
       // string alias finds ('@' -> src) carry over to the server-machine esbuild bundle;
       // regex finds don't map onto esbuild's alias option and are skipped (loudly at build
       // time if a machine import then fails to resolve — never silently misresolved).
       aliases = Object.fromEntries((config?.resolve?.alias || []).filter((a) => typeof a.find === "string").map((a) => [a.find as string, a.replacement]));
     },
-    buildStart(): void { machines.clear(); appMachines.clear(); },   // fresh build: transform repopulates the maps
+    buildStart(): void { if (!ssrBuild) { machines.clear(); appMachines.clear(); coverage.clear(); serverSafe.clear(); sliceTargets.clear(); slices.clear(); } },   // fresh CLIENT build: transform repopulates the maps (an SSR build must not wipe them)
 
     // Build: emit the server side of what the client build just produced. For every "use tierless"
     // module the transform compiled, write its machine (byte-identical to `tierless build --bare` —
@@ -278,6 +443,18 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
     // `bundleResolverFromManifest` — no hand-written module resolver, no re-compile. Runs on build
     // only (Vite never calls writeBundle in dev serve).
     writeBundle(): void {
+      if (ssrBuild) return;   // the server (nitro/SSR) build: the artifacts below are the client build's
+      // the coverage artifact — what compiled and what didn't, with the compiler's own
+      // per-method reasons. Written whenever compilation was configured (auto or list),
+      // even when nothing compiled: "nothing eligible" is evidence too.
+      if (hasCompile) {
+        const outDir = path.resolve(root, serverOutDir);
+        mkdirSync(outDir, { recursive: true });
+        const modules = Object.fromEntries([...coverage.entries()].sort(([a], [b]) => a.localeCompare(b)));
+        const programs = [...coverage.values()].reduce((n, c) => n + c.methods.filter((m) => m.program).length, 0);
+        writeFileSync(path.join(outDir, "tierless.compile-coverage.json"), JSON.stringify({ mode: autoCompile ? "auto" : "list", modules: Object.keys(modules).length, compiledModules: [...coverage.values()].filter((c) => c.compiled).length, compiledPrograms: programs, perModule: modules }, null, 2) + "\n");
+        console.log(`tierless: compile coverage — ${[...coverage.values()].filter((c) => c.compiled).length}/${coverage.size} candidate modules compiled (${programs} programs) -> ${path.join(serverOutDir, "tierless.compile-coverage.json")}`);
+      }
       if (!machines.size && !appMachines.size) {
         // dist-tierless/ lives OUTSIDE Vite's cleaned outDir: a build with no tierless
         // modules must not leave the PREVIOUS build's manifest for a server to mount
@@ -300,6 +477,12 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
       // Node-loadable file, aliases resolved from the app's own Vite config. Errors here
       // are BUILD errors: a machine import that can't resolve fails the build, never a
       // half-emitted gateway.
+      // stub file is CJS ON PURPOSE: named imports from CJS resolve at RUNTIME, so one
+      // Proxy covers every name a stubbed browser module exports
+      const stubPath = path.join(outDir, "__tl_twin_stub.cjs");
+      if (twinsStubs.length) writeFileSync(stubPath, "module.exports = new Proxy({}, { get: (_, k) => (k === \"__esModule\" ? undefined : () => { throw new Error(\"tierless twin stub called: \" + String(k) + \" — audit the twins list\"); }) });\n");
+      const stubAliases = Object.fromEntries(twinsStubs.map((id) => [id, stubPath]));   // exact ids beat the '@' prefix: esbuild prefers the longest alias match
+      const assetLoaders = Object.fromEntries(ASSET_EXTS.map((ext) => [ext, "empty"]));
       if (appMachines.size) {
         const esbuild = createRequire(path.join(root, "package.json"))("esbuild") as {
           buildSync: (opts: object) => void;
@@ -312,7 +495,9 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
             // a CJS dep in the graph (axios & co) compiles to require() calls — give the
             // ESM output a real require for node builtins instead of esbuild's throw-shim
             banner: { js: 'import { createRequire as __tlCreateRequire } from "node:module"; const require = __tlCreateRequire(import.meta.url);' },
-            outfile: path.join(outDir, name), alias: aliases, logLevel: "silent",
+            // module code the programs call by name (transform.cts moduleCode) rides in:
+            // listed browser-bound modules stub, assets are empty
+            outfile: path.join(outDir, name), alias: { ...aliases, ...stubAliases }, loader: assetLoaders, logLevel: "silent",
           });
           modules[wireId] = name;
         }
@@ -323,16 +508,16 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
       if (twinsModule) {
         const esbuild = createRequire(path.join(root, "package.json"))("esbuild") as { buildSync: (opts: object) => void };
         twinsOut = "twins.server.mjs";
-        // stub file is CJS ON PURPOSE: named imports from CJS resolve at RUNTIME, so one
-        // Proxy covers every name a stubbed browser module exports
-        const stubPath = path.join(outDir, "__tl_twin_stub.cjs");
-        if (twinsStubs.length) writeFileSync(stubPath, "module.exports = new Proxy({}, { get: (_, k) => (k === \"__esModule\" ? undefined : () => { throw new Error(\"tierless twin stub called: \" + String(k) + \" — audit the twins list\"); }) });\n");
         esbuild.buildSync({
           entryPoints: [path.resolve(root, twinsModule)],
           bundle: true, format: "esm", platform: "node", target: "es2022",
           banner: { js: 'import { createRequire as __tlCreateRequire } from "node:module"; const require = __tlCreateRequire(import.meta.url);' },
           outfile: path.join(outDir, twinsOut),
-          alias: { ...aliases, ...Object.fromEntries(twinsStubs.map((id) => [id, stubPath])) },   // exact ids beat the '@' prefix: esbuild prefers the longest alias match
+          // tierless stays EXTERNAL: the gateway must see the same runtime instance the twins
+          // module registers into (shareClass). A bundled copy kept its own class registry,
+          // so a shared class never regained its prototype on the gateway's codec.
+          external: ["tierless", "tierless/*"],
+          alias: { ...aliases, ...stubAliases }, loader: assetLoaders,
           logLevel: "silent",
         });
       }
@@ -416,7 +601,7 @@ export default function tierless(opts: TierlessPluginOptions = {}): TierlessPlug
         },
         session: async (req) => {
           const token = bearerFromUpgrade(req);
-          const rest = restResources(apiUrl, { token });
+          const rest = restResources(apiUrl, { token, upstreamIdentity: true });
           // the twin of the app's own axios instance: http.* from compiled class methods
           const twin = httpResources(twinHttp(apiUrl, { token }));
           const log = !!process.env.TIERLESS_LOG_EXEC;

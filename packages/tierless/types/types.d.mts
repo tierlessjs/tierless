@@ -17,6 +17,8 @@ export type MachineResult = {
     op: "throw";
     value: unknown;
 } | {
+    op: "check";
+} | {
     op: "resource";
     tier: string;
     name: string;
@@ -24,7 +26,18 @@ export type MachineResult = {
 } | {
     op: "dyn";
     recv: unknown;
+    path?: string[];
     member: string;
+    args: unknown[];
+    sync?: 1;
+    opt?: 1;
+    fn?: 1;
+}
+/** a SYNC call of a value the segment holds (compiler rewriteSyncCalls): recv[path…] is the callee */
+ | {
+    op: "callv";
+    recv: unknown;
+    path?: string[];
     args: unknown[];
 };
 /** A compiled bundle (transform.cjs output): named state machines + the frame unwinder. */
@@ -39,6 +52,12 @@ export interface ResourceRequest {
     tier: string;
     name: string;
     args: unknown[];
+    /** The caller can take an UNPARSED JSON body (transport.mts RawJsonBody) — set only
+     *  by handleExec, whose reply ships the text in the frame's binary slot instead of
+     *  re-serializing it. Every other path (the pump's own execHere, whose result becomes
+     *  continuation state; the hello preboot, which rides a JSON message) leaves it unset
+     *  and gets a parsed body. An exec that does not understand the hint may ignore it. */
+    raw?: boolean;
 }
 /** The §5 stop rule's park marker (docs/migrate-arm.md): the stack must go to `tier` —
  *  where the handle in slot `name` lives — before its next segment can run. Pump-internal;
@@ -61,6 +80,9 @@ export type Exec = (req: ResourceRequest) => unknown | Promise<unknown>;
 export interface TwinDelta {
     owner: string;
     id: string;
+    /** Set when the twin stood in for a MEMBER of the handle's object (caps.adminClient):
+     *  the home tier applies the fields to heapGet(id)[path[0]]... instead. */
+    path?: string[];
     fields: Record<string, unknown>;
     /** Own data fields the twin DELETED during the call — Object.assign can't express
      *  removal, so the home tier deletes these keys explicitly. */
@@ -69,7 +91,17 @@ export interface TwinDelta {
 /** Runs a continuation on the local tier until it finishes or parks at a foreign resource. */
 export type Pump = (stack: Frame[], ownsHere: (tier: string) => boolean, execHere: Exec, incoming?: PumpRequest | null, sink?: {
     twinDelta(d: TwinDelta): void;
-}) => Promise<{
+}, 
+/** Consulted at a dynamic park whose receiver is reached through a stamped member of a
+ *  plain object (a borrowed service in a closure's caps): true ships the stack to the
+ *  peer, where a session twin of that member can serve this call and the ones after it.
+ *  Also told (migratable false, answer ignored) about every other dynamic park settled
+ *  here — `await Promise.all(xs.map(async …))` — so a profiling run sees the work that
+ *  follows a borrowed call and can learn the chain. */
+offer?: (req: {
+    name: string;
+    args: unknown[];
+}, migratable?: boolean) => boolean | Promise<boolean>) => Promise<{
     done: true;
     value: unknown;
 } | {
@@ -87,13 +119,24 @@ export interface Peer {
     close(): void;
 }
 /** A host's answer to handleStart/handleResume — mirrors the wire protocol host.mts documents. */
-export type HostReply = {
+export type HostReply = 
+/** rawBody: the envelope's `body` was omitted from this JSON header and rides the
+ *  frame's binary slot as raw JSON text (transport.mts RawJsonBody) — execOver parses
+ *  it back in at the receiving edge. */
+{
     type: "done";
     value: unknown;
     twinDeltas?: TwinDelta[];
+    rawBody?: boolean;
 } | {
     type: "suspend";
     twinDeltas?: TwinDelta[];
+}
+/** This tier cannot run the stack it was sent — a frame names a program it does not
+ *  hold (its machine failed to load here). Nothing ran; the sender continues at home. */
+ | {
+    type: "refused";
+    message: string;
 } | {
     type: "error";
     message: string;
@@ -127,7 +170,7 @@ export interface Host {
             fn: string;
             pc: number;
             entry?: string;
-        }) => boolean;
+        }) => boolean | Promise<boolean>;
         trace?: boolean;
     }): Promise<unknown>;
     handleStart(payload: any, bin: Uint8Array | null, peer?: Peer): Promise<{

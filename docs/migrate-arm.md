@@ -1,6 +1,6 @@
 # The §6 migrate arm for compiled methods
 
-Status: slices 1-2 shipped and proven (probe + live e2e + vite emit); slice-3 MECHANICS shipped (dynamic call parks, class-stamped handles, session twins, frame-aware fetch arm). The §6 decide loop is now LANDED in the shipped host's full-tierless drive path (host.mts `drive` + `placement`; see "LANDED" below) — fetch a first-class protocol message the driver prices against migrate per park. Remaining: setup-closure extraction (__caps), the cross-module merged program registry the dyn dispatch needs, app wiring + profiled comparison runs, symmetric step-side fetch. The fetch arm (host.mts runLocal) stays the
+Status: slices 1-2 shipped and proven (probe + live e2e + vite emit); slice-3 MECHANICS shipped (dynamic call parks, class-stamped handles, session twins, frame-aware fetch arm). The §6 decide loop is now LANDED in the shipped host's full-tierless drive path (host.mts `drive` + `placement`; see "LANDED" below) — fetch a first-class protocol message the driver prices against migrate per park. Closures in React components and hooks compile too (`closures`), a borrowed service's calls run on a session twin through the caps view's member handles, borrowed primitives and untaken branches don't send a chain home, and a profiled comparison run is measured end to end on Keycloak (ports/keycloak/README.md, "Chain migration"). Remaining: symmetric step-side fetch. The fetch arm (host.mts runLocal) stays the
 default and the cold fallback; this document is the delta that lets a compiled method's
 continuation MIGRATE to the server and run its request chain there — N crossings become 1.
 
@@ -39,7 +39,155 @@ mid-segment (design.md §8). So the check happens BEFORE the segment runs, in th
 
 - **Compiler metadata:** for each program, for each resume state, the set of frame
   slots the segment entered at that state references (computed on the LOWERED output —
-  walk each switch case for identifiers naming frame slots). Emitted with PROGRAMS.
+  walk each switch case for identifiers naming frame slots). Emitted with PROGRAMS. A
+  plain read of one member is recorded as that member (`args[0].id`), with a mode suffix
+  for moves, computed access and writes (below); a call on a slot, or passing it to native
+  code, records the whole slot. A branch whose two sides reference different slots is a
+  **checkpoint** (it returns `{op:"check"}` once decided), so only the side taken counts;
+  branches inside an in-step loop are not checkpoints.
+- **Views:** an excised object (a closure's caps, a borrowed library instance, a big
+  value) keeps its identity and its writes at home, but off its home tier it decodes as a
+  VIEW: its own data as it shipped — primitives by value, nested objects and arrays as
+  nested views, functions registered with `shareFunction` as this tier's copy, compiled
+  closures as shipped closures — within a byte budget (`makeHost({ threshold })`, 8 KB);
+  everything else (a function, a host object, a string or object over the budget) is a
+  member handle; a RegExp is a value (source, flags, lastIndex). A class instance's view
+  is marked `inst`: a member it lacks may be a prototype getter, so reading it parks —
+  unless the class is registered here (`shareClass`; compiled classes are) and its
+  prototype chain lacks the member too, which reads undefined. The compiler records what
+  a segment reads, by mode: a member chain (`args[0].user.id`) stays when it reaches data;
+  a read that only moves into a frame slot (`"="`: a test, a condition operand, a member
+  of an object/array literal in a move statement) needs the chain to walk; a move through
+  one computed level (`"[]="`) needs the object indexed to answer any key (a plain view or
+  a local object, not an instance view); through more levels (`"[..]="`), or as a value
+  (`"[]"`), the object reached must be complete — as must the argument of `JSON.stringify`
+  (plain data all the way down, so the text is exact; an instance view's `toJSON` could be
+  missed); a value read of a view object, a call on it, or passing it to other native code
+  finds its handle and goes home.
+- **Writable views:** a write (`"!"` names the member: `args[0].opts.sep!`; `"[]!"`
+  through a computed key) lands on the view when the object written is a plain view, a
+  local object, or a registered class's instance view whose prototype lacks the member (a
+  setter would have run at home); anything else parks the write home. The view's writes
+  since it arrived — members assigned or added (by identity), deleted, an array's new
+  length — are diffed when the run leaves (`viewDelta`) and ride the crossing's graph, so
+  a value shared with a frame slot is one object at home, and a handle stays a handle;
+  the owner applies them as it decodes (`applyDeltas`), before anything reads them. Same
+  model as session twins' deltas, same caveat: home code running meanwhile sees the old
+  state until the crossing lands. `test/probes/views.mts` holds each case.
+- **Shipped sync closures (`syncClosures`):** a `const f = () => …` in a class method —
+  i18next's `getFixedT` returning `t` — compiles into a program over explicit caps
+  (captures, `this` as `__self`; module-level code stays a free reference); the kept
+  closure is a stub carrying program name and caps builder. The codec ships it as program
+  + caps (slot `fn`) with its home identity: the far tier calls its own copy of the program,
+  synchronously; a tier without that program gets an opaque handle instead (the stop rule
+  parks the segment that would call it home); and coming home it is the original closure
+  again, never a fresh one. A captured `let` a closure assigns is boxed first (`found.v`:
+  the frame and the closure share one object through the graph); a closure that awaits,
+  reads `arguments`, or is a function expression using its own `this` stays native. Every
+  top-level class of the module is stamped (`shareClass`, module hash + name) so instances
+  keep their class across tiers.
+- **Module code by name (`moduleCode`):** a component closure captures every outside
+  binding into its caps — except module code it only CALLS: a module-level function, or an
+  import whose module can load on the gateway (`addTrailingSlash(url)`, `await
+  fetchWithError(url, init)`), is the same on every tier that loads it, so the program
+  references it freely and the gateway's bundle carries it. The Vite plugin decides per
+  import with an esbuild metafile probe of the resolved file: its whole graph (listed
+  `twinsStubs` stubbed, assets empty) must reach no UI code — a `.tsx`/`.jsx` file, react,
+  a UI kit — and only those sources are passed to the compiler; a UI import stays a
+  capture, so a machine bundle never carries a component tree (the first attempt bundled
+  295 K lines and failed to load on `createNamedContext`). An awaited call of free module
+  code is a park (`call:<name>`) the pump settles where the run is: this tier's function, a
+  compiled one as a sub-frame, a handle home. Used as a value — passed on, a member read —
+  an import stays a capture: a module singleton (a router, an i18n instance) is
+  browser-owned and fences through the caps. Found by the gateway's park log
+  (`TIERLESS_PARK_LOG`): 34 of the 38 home parks on the Keycloak chain specs were loaders
+  parking on a captured helper right after their first twin call — a migration that gained
+  nothing.
+- **Slices:** a module that mixes helpers with UI (a `.tsx` exporting components beside
+  `changeScope(adminClient, …)`) never loads whole on the gateway, but a named export that
+  stands alone is sliced out of it (`sliceModule`): its declaration, the module-level
+  declarations it reaches, and the imports those use — each of which must load whole. No
+  JSX anywhere in what is reached, and every module-level binding reached must be inert: a
+  function, a class, or a constant whose initializer runs nothing at load (literals,
+  references, a call the bundler marked pure — a TypeScript enum). A binding that is
+  reassigned, or built by running code (`const avatarService = new AvatarService()`), is
+  module state: each tier would hold its own, and building it may need the browser — on
+  Vikunja that one read `window.API_URL` at import and the machine bundle did not load in
+  Node. The plugin writes the slice to a temp file and the machine's
+  server module imports the name from it; the browser keeps importing the module itself,
+  so both tiers run the same source text. Only app source is sliced (a package is taken
+  whole or not at all), and a re-export is not followed.
+- **Sibling calls:** a component's closure that only ever awaits a sibling closure by
+  name (`await determineScopeType(clientScope)` in a loader) calls the sibling's program
+  as a sub-frame (`op: "call"`), over caps built from its own: the sibling's captures join
+  the caller's caps and the function value is not captured at all — off its tier it would
+  be a handle, and the run would go home to call it. Requires the sibling to compile and
+  each of its captures to be the same binding at every call site; a shadowed capture, a
+  value use of the sibling, or a call in a nested function keeps the captured call. A
+  sub-frame call's arguments move into the callee's frame (the callee's states check what
+  they use). A sibling that calls itself has its own name among its captures: the caller
+  carries the function value for it and still calls it directly.
+- **Closed names:** a compiled module, and its server module, may read from outside only
+  what the source module read plus the language's builtins (`assertClosed`). A program
+  naming anything else names something that is not in scope where it runs — an import
+  the server module dropped (a helper reached only through a spread), a component-local
+  binding left bare in a machine at module scope (a recursive sibling's name). Both
+  shipped once and surfaced as a `ReferenceError` on the tier that ran the code; now the
+  compile fails, and under the plugin's `compile: 'auto'` the module runs stock.
+- **Sync calls of values (`syncCalls`, `syncMethods`):** a synchronous call of a value a
+  segment holds — a captured `t(k)`, `this.translate(k)`, `lib.get(k)`, `h.call(this, k)`
+  on a local arrow — lowers to a park the pump resolves where the run is: a shipped
+  closure's or a compiled class's program as a sub-frame (its segments under the stop
+  rule), a session twin or a live object natively, or home with the call when an argument
+  or the receiver is another tier's object (a few pure builtins — `Object.keys`,
+  `Array.isArray`, `hasOwnProperty` — read a plain view directly). Under `syncMethods`
+  every method of the module's classes and every module-level function is a program too.
+  `fn.bind(self, …)` becomes a tracked bind (`bindTracked`): a bound method of a shared
+  class ships as class + name + receiver and runs as the class's program over the
+  receiver's view (i18next's `bindMemberFunctions`). `forEach`/`map`/`filter`/`some`
+  callbacks inline as loops of the method's own code (a native fallback stays for
+  non-arrays).
+- **Value twins:** inside a shipped closure's caps the engine chooses data or stack per
+  value: a stamped instance that holds only data (no function but a compiled closure whose
+  caps are data too, no host object, accessor or handle anywhere in it) and fits the
+  threshold ships whole (slot `o` + `tw`, its home identity); the copy is tracked like a
+  session twin — its writes ride home as deltas, and it goes home as the original.
+  Otherwise it excises and the stop rule parks the calling segment home. The receiving
+  tier re-checks the promise over the slot graph (§7: a copy that would hide a foreign
+  handle, or a closure it can't run, decodes as its handle) — `test/probes/value-twins.mts`
+  holds these invariants over 400 random graphs. `makeHost({ threshold })` is the policy
+  knob. Measured on a reduced i18next shape
+  (`test/probes/sync-closures.mts`): a 3-key instance ships in 376 B and a chain calling
+  `t` between two twin calls is one crossing instead of two; a 3,001-key instance stays
+  home at the default 8 KB and ships (211 KB) at 1 MB.
+- **Hydration:** when a migrated stack arrives, a view member (a nested instance view,
+  or a member handle carrying the instance's data fields) that has a session twin here
+  becomes the twin itself (`hydrateViews`). Plain code the machine runs — an inline
+  `async p => await client.x(p)` handed to `Promise.all` — then calls the twin natively,
+  and the stop rule sees a live object, so a list-then-fan-out loader is one crossing.
+  Twins' field changes are diffed once per crossing; a twin that escaped into a local is
+  encoded back as its member handle going home.
+- **Views by content:** a plain data member of a view (a library instance's table; an
+  excised plain object itself) is hashed as it ships (`viewHash`: own members of plain
+  objects and arrays, primitives, RegExps — anything else, or a member a view would leave
+  home, and it is not data). The receiver caches what arrived complete under the hash;
+  while the content stands, every later crossing on that connection carries the member's
+  handle and the hash (slot `cv`, 48 bytes) and the receiver hands the run a fresh copy
+  under the handle of this crossing, so writes and parks work as on a shipped view. A
+  change at home is a new hash: the member ships once more. Each side keeps one pair per
+  socket (`makeHost({ content })`: what the peer holds of ours, what we hold of the
+  peer's); the pair mirrors the peer's by construction — same hashes, same order, the
+  size on the wire — and drops the oldest past 16 MB, so a hash the producer sends is one
+  the receiver holds (a miss is a `RangeError`, never an empty member). Members under
+  2 KB ship as bytes (cheaper than a hash per crossing). The threshold still decides what
+  ships at all: a held member costs its reference against the budget, but the first ship
+  must fit. Measured on real i18next below.
+- **The view budget:** a view's primitives are charged first, so a large member that fits
+  cannot starve the small ones after it; and a member that fits pays its size once — its
+  own fields draw on that payment, so it ships whole or stays home whole. (Before, a
+  nested member was charged twice and lost fields over half the budget, and Keycloak's
+  save went home before its PUT in 17 of 81 runs to read a realm name that sat behind the
+  realm representation.)
 - **Pump stop rule:** before stepping a frame, if any slot referenced by the current
   state holds a handle → park with `{op:"home", tier: handle.owner}` and ship the stack
   there. The pump stays tier-agnostic: no configuration, the VALUES say where segments
@@ -50,7 +198,40 @@ mid-segment (design.md §8). So the check happens BEFORE the segment runs, in th
   in `frame.ret` (already part of the encoded frame); ship `(stack, null)` — the
   existing resume path pumps straight on from `ret`. No new message type; no re-servicing.
 
+### The i18next experiment (2026-11-01): the real `t()` runs on the gateway
+
+Goal: `t()` called mid-chain with no port code. The real i18next ESM compiles with
+`syncClosures + syncCalls + syncMethods` (220 programs: every class method, every
+module function, every closure — one stays native for assigning a parameter) and its `t`
+translates Keycloak's 4,170 keys identically through the stub
+(`test/probes/sync-closures-i18next.mts`). A dialog that calls `t()` for three keys
+between two gateway calls, with the instance excised as a view:
+
+| threshold | crossings | shipped | where `t()` ran |
+|---|---|---|---|
+| 8 KB (default) | 2 | 15 KB | home: the 337 KB table is a member handle, `resolve` parks at it |
+| 4 MB, first run on a connection | 1 | 338 KB | gateway: `translate → resolve → interpolate` over the view, no copy |
+| 4 MB, later runs on it | 1 | 7 KB | gateway, over a copy of the table it holds (views by content) |
+| 4 MB, after `addResource` at home | 1 | 338 KB, then 7 KB | gateway: a new hash ships once, the new key translates there |
+
+What the chain needed, each found by tracing the park and fixed generally (above): moves
+into literals and conditions, a registered class's missing members, a RegExp by value,
+writes to the view (`resetRegExp` rewrites three regexps per call — the same objects, so
+no delta), one-level computed reads, boxed captured writes (`nest`'s `handleHasOptions`),
+`call`/`apply` on arrows, `bindMemberFunctions`' bound methods, and the table by content.
+Not measured on Keycloak: no compiled Keycloak program calls `t()` before a later server
+call, and the port runs at the default threshold.
+
 ## Protocol shape (no new messages)
+
+One reply was added since: **`refused`**. A tier that receives a stack with a frame whose
+program it does not hold answers `{ type: "refused" }` before running anything — the case
+is a machine bundle that failed to load on the gateway (module code that needs the browser
+at import; the gateway skips such a bundle with one error line and keeps serving every
+other module and every plain exec). The sender still has the stack: an offered call is
+re-dispatched on the live local object, a resource park is fetched, the run goes on at
+home, and stacks through that program are not offered again. Before, one bundle that
+threw at import failed every crossing of every compiled app module.
 
 Browser runLocal grows a migrate branch: at a park it may ship `(stack, request)` as a
 `resume` to the gateway instead of exec-carrying. The gateway host — which for compiled

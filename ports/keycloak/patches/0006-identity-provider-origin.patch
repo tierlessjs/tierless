@@ -1,0 +1,52 @@
+--- a/js/apps/admin-ui/test/identity-providers/default-trust.spec.ts
++++ b/js/apps/admin-ui/test/identity-providers/default-trust.spec.ts
+@@ -1,5 +1,6 @@
+ import { expect, test } from "@playwright/test";
+ import adminClient from "../utils/AdminClient.ts";
++import { SERVER_URL } from "../utils/constants.ts";
+ import { login } from "../utils/login.ts";
+ import { assertNotificationMessage } from "../utils/masthead.ts";
+ import { goToIdentityProviders } from "../utils/sidebar.ts";
+@@ -7,8 +8,7 @@
+ import { clickSaveButton, createDefaultTrustProvider } from "./main.ts";
+ 
+ const alias = "default-trust";
+-const addDefaultTrustProviderUrl =
+-  "http://localhost:8080/admin/master/console/#/master/identity-providers/default-trust/add";
++const addDefaultTrustProviderUrl = `${SERVER_URL}/admin/master/console/#/master/identity-providers/default-trust/add`;
+ const jwksUrl = "https://localhost/realms/test/protocol/openid-connect/certs";
+ const jwks = '{"keys":[]}';
+ 
+--- a/js/apps/admin-ui/test/identity-providers/main.ts
++++ b/js/apps/admin-ui/test/identity-providers/main.ts
+@@ -1,11 +1,14 @@
+ import { type Page, expect } from "@playwright/test";
++import { SERVER_URL } from "../utils/constants.ts";
+ import { assertNotificationMessage } from "../utils/masthead.ts";
+ 
+-const SERVER_URL = "http://localhost:8080";
+-const discoveryUrl = `${SERVER_URL}/realms/master/.well-known/openid-configuration`;
++// tierless corpus harness (test patch, both arms): the browser's origin moves with
++// constants.ts; Keycloak itself fetches the discovery documents, at its own address.
++const BACKEND_URL = "http://localhost:8080";
++const discoveryUrl = `${BACKEND_URL}/realms/master/.well-known/openid-configuration`;
+ const authorizationUrl = `${SERVER_URL}/realms/master/protocol/openid-connect/auth`;
+ 
+-const samlDiscoveryUrl = `${SERVER_URL}/realms/master/protocol/saml/descriptor`;
++const samlDiscoveryUrl = `${BACKEND_URL}/realms/master/protocol/saml/descriptor`;
+ 
+ async function clickProviderCard(page: Page, providerName: string) {
+   await page.getByTestId(`${providerName}-card`).click();
+--- a/js/apps/admin-ui/test/identity-providers/saml-signature-defaults.spec.ts
++++ b/js/apps/admin-ui/test/identity-providers/saml-signature-defaults.spec.ts
+@@ -1,8 +1,8 @@
+ import { expect, test } from "@playwright/test";
++import { SERVER_URL } from "../utils/constants.ts";
+ import { login } from "../utils/login.ts";
+ 
+-const addSamlProviderUrl =
+-  "http://localhost:8080/admin/master/console/#/master/identity-providers/saml/add";
++const addSamlProviderUrl = `${SERVER_URL}/admin/master/console/#/master/identity-providers/saml/add`;
+ 
+ test("should enable SAML signature switches by default", async ({ page }) => {
+   await login(page);

@@ -24,13 +24,23 @@
   "license": "Apache-2.0",
   "author": "Bright Fulton",
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p tsconfig.bin.json"
+    "build": "node scripts/stamp.mjs && tsc -p tsconfig.json && tsc -p tsconfig.bin.json"
   },
   "files": [
     "src",
     "bin",
     "types"
   ],
+  "//typesVersions": "Legacy (moduleResolution:'node') consumers cannot read the exports map, so `import 'tierless/adapt-auto'` type-checks as an untyped module. InvenTree's frontend tsconfig is one; this maps the same subpaths to their declarations for it. Runtime resolution is unaffected — bundlers read exports.",
+  "typesVersions": {
+    "*": {
+      "*": [
+        "types/*.d.mts",
+        "types/*.d.cts",
+        "types/*/index.d.mts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "types": "./types/host.d.mts",
@@ -119,6 +129,30 @@
     "./adapt-session-auth": {
       "types": "./types/adapt-session-auth.d.mts",
       "default": "./src/adapt-session-auth.mjs"
+    },
+    "./adapt-cache": {
+      "types": "./types/adapt-cache.d.mts",
+      "default": "./src/adapt-cache.mjs"
+    },
+    "./adapt-fetch": {
+      "types": "./types/adapt-fetch.d.mts",
+      "default": "./src/adapt-fetch.mjs"
+    },
+    "./adapt-auto": {
+      "types": "./types/adapt-auto.d.mts",
+      "default": "./src/adapt-auto.mjs"
+    },
+    "./playwright": {
+      "types": "./types/playwright.d.mts",
+      "default": "./src/playwright.mjs"
+    },
+    "./playwright-reporter": {
+      "types": "./types/playwright-reporter.d.mts",
+      "default": "./src/playwright-reporter.mjs"
+    },
+    "./playwright-register": {
+      "types": "./types/playwright-register.d.cts",
+      "default": "./src/playwright-register.cjs"
     }
   },
   "bin": {

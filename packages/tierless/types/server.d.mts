@@ -9,6 +9,15 @@ export interface SessionSetup {
     entry?: string;
     args?: unknown[];
     onDone?: (value: unknown) => void;
+    /** Called once the session's pipe is up, with a push for SERVER-INITIATED frames to
+     *  THIS session. The browse advisory needs it: a path is learned from the first
+     *  oversize/fresh reply, and without a push only sessions that connect AFTERWARDS ever
+     *  hear about it — every session already open keeps crossing it. Measured on n8n: 3
+     *  crossings of a 12.9 MB catalogue, 41% of the ported arm's session plaintext, all by
+     *  sessions that had already sent their hello when the first reply completed. */
+    onOpen?: (session: {
+        push(msg: object): void;
+    }) => void;
     /** Session twin registry (docs/migrate-arm.md slice 3): resolve a class-stamped §5
      *  handle to a LOCAL instance — typically the app's own service class constructed
      *  with this session's credentials. Opt-in per class; scoped to this connection.
@@ -17,14 +26,25 @@ export interface SessionSetup {
     twins?: (cls: string, handle?: {
         id: string;
         owner: string;
+        path?: string[];
+        state?: Record<string, unknown>;
     }) => object | undefined;
     /** Sent to the browser as an unsolicited "hello" the instant the socket is up — the
      *  place to fold a startup round trip INTO the ws upgrade: a sealed auth blob (no reseal
      *  fetch) and/or GET envelopes pre-fetched from the upgrade's own credentials (boot
-     *  preboot). Computed in `session(req)`, which holds the upgrade request's cookie. */
+     *  preboot). Computed in `session(req)`, which holds the upgrade request's cookie.
+     *  `sealed` declares whether this gateway mediates cookie authority (cookieAuthority's
+     *  hello says true even blob-less — pre-login); a session that returns NO hello gets a
+     *  default `{ blob: null, sealed: false }` sent for it, so adapt-auto's auth:"auto"
+     *  resolves at socket-open instead of a safety-net timeout. */
     hello?: {
         blob?: string | null;
+        sealed?: boolean;
         preboot?: Record<string, unknown>;
+        /** Paths the gateway measured oversize (TIERLESS_BROWSE_OVER): adapt-auto returns
+         *  them to stock browser fetch — huge bodies stream better over HTTP than as one
+         *  main-thread ws frame. */
+        forceBrowser?: string[];
     };
 }
 export interface AttachOptions {

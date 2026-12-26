@@ -12,3 +12,14 @@ examples/*/package-lock.json
 # tsc fixture written by test/probes/types.mjs
 test/.types-fixture/
 ports/work/
+
+# lefthook's install hook inside ports/work/n8n escapes to this repo root (it walks up
+# to the nearest .git) and drops its example config on every install — not our file
+/lefthook.yml
+
+# arm-run stdout from the port drivers: the .jsonl artifacts beside them are the record
+ports/*/results/**/*.log
+ports/results-recheck/*.log
+
+# generated modules the probes compile and import in place (tierless/* must resolve)
+test/.gen/
