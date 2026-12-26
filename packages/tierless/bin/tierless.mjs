@@ -502,11 +502,20 @@ else if (cmd === "gateway") {
         die("tierless gateway: --record writes down what pages ask for themselves; it can't be combined with --read-ahead");
     if (recordTo)
         writeFileSync(recordTo, "");
+    let rules;
+    if (rulesFile) {
+        try {
+            rules = JSON.parse(readF(rulesFile, "utf8"));
+        }
+        catch { /* said below */ }
+        if (![rules?.data, rules?.after, rules?.waits].every((x) => x && Object.values(x).every(Array.isArray)))
+            die(`tierless gateway: ${rulesFile} holds no read-ahead rules (make them with \`tierless learn\`)`);
+    }
     attachTierless(server, {
         bundle: (bundleFor ?? EXEC_ONLY),
         wire,
         ...(recordTo ? { record: (r) => { appendF(recordTo, JSON.stringify(r) + "\n"); } } : {}),
-        ...(rulesFile ? { readAhead: JSON.parse(readF(rulesFile, "utf8")) } : {}),
+        ...(rules ? { readAhead: rules } : {}),
         session: async (req) => {
             // websockets don't do CORS: loopback binding alone doesn't stop a hostile page the
             // developer happens to visit from reaching the backend through this exec bridge
@@ -543,9 +552,10 @@ else if (cmd === "gateway") {
             // since the gateway booted return to stock browser HTTP on later sessions
             const browse = browsePaths.size ? { forceBrowser: [...browsePaths] } : {};
             const onOpen = (sess) => {
+                if (req.socket.destroyed)
+                    return; // gone while its hello was made
                 liveSessions.add(sess.push);
-                // no per-session close hook here: a push to a dead peer rejects and is swallowed,
-                // and the set is bounded by concurrent sessions, not by run length
+                req.socket.once("close", () => { liveSessions.delete(sess.push); });
             };
             return authority
                 // TIERLESS_PREBOOT=0: the ablation arm — manifest configured, pre-fetch off

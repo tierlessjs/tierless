@@ -35,9 +35,13 @@ export interface CookieSessionAuthOpts {
      *  crossings only (auth flows; data-plane crossings never rotate). */
     awaitClaims?: boolean;
 }
-/** Take in a renewed cookie from an answer that no request here was waiting for
- *  (read-ahead.mts). */
-export declare const applyRotation: (env: unknown) => Promise<void>;
+/** What tells one sealed cookie from another; "" for none. */
+export declare const cookieId: (blob?: string | null) => string;
+/** Whether a cookie is of whoever is signed in now (read-ahead.mts). */
+export declare const sameLogin: (id: string) => boolean;
+/** Take in a renewed cookie from a read that no request here was waiting for, made with the
+ *  cookie `id` (read-ahead.mts). */
+export declare const applyRotation: (env: unknown, id: string) => Promise<void>;
 export declare function cookieSessionAuth({ gateway, channelName, fetchImpl, hello, awaitClaims }: CookieSessionAuthOpts): {
     wrap(inner: Exec): Exec;
 };

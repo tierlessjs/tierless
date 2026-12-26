@@ -1,7 +1,42 @@
+// The tierless I/O bottom for fetch-based clients — the fetch twin of adapt-axios.
+// Hardened on the Strapi port (its patch 0002 hand-wrote exactly this, ~120 lines per
+// app); now the crossability policy is FRAMEWORK-owned and a port supplies only its
+// seam and its app-specific pins.
+//
+//   const tierlessFetch = fetchAdapter({ exec: sessionExec() });
+//   // then replace the client's raw `fetch(...)` call sites with `tierlessFetch(...)`
+//
+// Everything above the call site (default headers, token refresh, error shaping, RTK
+// Query) runs untouched: a crossable request is refashioned as a tierless resource
+// request (`api.<method>`, origin-relative path, explicit headers — authority the
+// client attached rides in the request; no ambient authority) and the reply envelope
+// is rebuilt into a real `Response` for the app's own response handling to parse.
+//
+// NOT crossable — falls through to the host fetch, stock behavior byte for byte:
+//   - not in a browser (SSR/twin bundles: the host fetch is already local),
+//   - a `Request` object input (its body is a consumed-once stream; introspecting it
+//     is not worth diverging from stock),
+//   - non-string bodies (FormData/Blob/streams: the browser owns multipart framing
+//     and upload semantics),
+//   - requests not negotiating JSON (no `Accept: application/json`: blob/text/binary
+//     responses can't cross a JSON envelope — conservative: unknown stays stock),
+//   - URLs leaving the app's own API origin (external I/O is never a crossing),
+//   - anything the app's own `pins` predicate claims (paths whose RESPONSES act on
+//     the browser itself — e.g. Set-Cookie auth flows when the gateway runs without
+//     sealed cookie authority).
+//
+// AbortSignal is handled HERE, browser-side, instead of pinning every signal-carrying
+// request to stock (the axios-adapter posture): fetch-based clients commonly attach a
+// signal to EVERY request (Strapi's RTK Query does), so signal-pins would leave nothing
+// at the socket. Abort races the crossing: the caller sees an immediate AbortError
+// (fetch semantics), the crossing's eventual reply is discarded. Divergence from stock:
+// the wire is not torn down mid-flight — for the small JSON bodies that cross, the
+// server completes the handler either way.
+import { pastSession } from "./news.mjs";
 const NO_BODY_STATUS = new Set([204, 205, 304]);
 const abortError = () => typeof DOMException !== "undefined" ? new DOMException("The operation was aborted.", "AbortError") : Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
 export function fetchAdapter({ exec, origin, pins, crossable, fetchImpl }) {
-    const f = fetchImpl ?? ((...a) => fetch(...a));
+    const f = (input, init) => pastSession(init?.method ?? input.method, (fetchImpl ?? fetch)(input, init));
     const apiOrigin = () => {
         const o = typeof origin === "function" ? origin() : origin;
         return new URL(o || "/", typeof location !== "undefined" ? location.href : "http://localhost").origin;

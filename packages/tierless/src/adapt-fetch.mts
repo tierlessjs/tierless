@@ -32,6 +32,7 @@
 // (fetch semantics), the crossing's eventual reply is discarded. Divergence from stock:
 // the wire is not torn down mid-flight — for the small JSON bodies that cross, the
 // server completes the handler either way.
+import { pastSession } from "./news.mjs";
 import type { Exec, ResourceRequest } from "./types.mjs";
 
 export interface FetchAdapterOpts {
@@ -56,7 +57,7 @@ const abortError = (): Error =>
   typeof DOMException !== "undefined" ? new DOMException("The operation was aborted.", "AbortError") : Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
 
 export function fetchAdapter({ exec, origin, pins, crossable, fetchImpl }: FetchAdapterOpts): (input: string | URL, init?: RequestInit) => Promise<Response> {
-  const f: typeof fetch = fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  const f: typeof fetch = (input, init) => pastSession(init?.method ?? (input as Request).method, (fetchImpl ?? fetch)(input, init));
   const apiOrigin = (): string => {
     const o = typeof origin === "function" ? origin() : origin;
     return new URL(o || "/", typeof location !== "undefined" ? location.href : "http://localhost").origin;

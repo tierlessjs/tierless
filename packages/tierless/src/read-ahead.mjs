@@ -11,23 +11,27 @@
 // Nothing here is set per app. A wrong or outdated rule costs an unused read. It can't give
 // the page another request's answer: an early answer is used once, for the exact address,
 // with the same headers. It can be older than the page's own read would have been, by
-// EARLY_MS at most, so whatever could have made a difference drops it: a write, something
-// the user does, news from the server or another tab.
-import { AUTH_FIELD, SESSION_AUTH_HEADER, applyRotation } from "./adapt-session-auth.mjs";
+// EARLY_MS or so, so what may have made a difference drops it: a write, once it is answered,
+// something the user does, news from the server or another tab (news.mts).
+import { AUTH_FIELD, SESSION_AUTH_HEADER, applyRotation, cookieId, sameLogin } from "./adapt-session-auth.mjs";
 import { execReply } from "./host.mjs";
+import { onNews, watch } from "./news.mjs";
 import { RawJsonBody } from "./transport.mjs";
 /** How long an early answer waits for the page to ask, in ms. */
 export const EARLY_MS = 2000;
 /** One request makes the gateway read this many addresses at most. */
 const MOST = 50;
-/** The browser keeps a copy of an answer with an ETag and only has it checked, which moves
- *  no body. An early answer moves it whole: worth a round trip up to this many bytes. */
-const ETAG_BYTES = 50_000;
+/** A rule has to hold this often, on this many page loads. */
+const SHARE = 0.8, LOADS = 3;
 const REST = /^api\.(get|post|put|patch|delete)$/;
 const isRead = (name) => name === "api.get";
 const isWrite = (name) => !/\.(get|head|options)$/.test(name);
 /** It worked: 2xx, or 304 for "your copy is still right". */
 const isOk = (env) => typeof env?.status === "number" && ((env.status >= 200 && env.status < 300) || env.status === 304);
+/** Not worth sending early. Pages fetch an answer over 1 MB themselves (TIERLESS_BROWSE_OVER).
+ *  Of one with an ETag the browser keeps a copy and only has it checked, which moves no body;
+ *  moving it early is worth a round trip up to 50 kB. */
+const isLarge = ({ headers, body }) => (body instanceof RawJsonBody ? body.text : typeof body === "string" ? body : "").length > (headers?.etag ? 50_000 : 1_000_000);
 const headersOf = (args) => args[2]?.headers ?? {};
 const put = (m, k, v) => { const l = m.get(k); if (l)
     l.push(v);
@@ -35,10 +39,10 @@ else
     m.set(k, [v]); };
 const groupBy = (all, key) => { const m = new Map(); for (const v of all)
     put(m, key(v), v); return m; };
-/** The headers that say what is asked for, as one number. Left out: CSRF tokens, trace and
- *  request ids, the check of the browser's own copy, the sealed cookie (it changes when it
- *  is renewed), and empty ones. */
-const ASIDE = new RegExp(`[cx]srf|trace|baggage|^b3$|^x-b3-|datadog|newrelic|request-?id|correlation|^if-none-match$|^${SESSION_AUTH_HEADER}$`, "i");
+/** The headers that say what is asked for and for whom, as one number. Left out: CSRF tokens,
+ *  trace and request ids, the check of the browser's own copy, empty ones, and the sealed
+ *  cookie, which is a new one after each renewal (`sameLogin`). */
+const ASIDE = /[cx]srf|trace|baggage|^b3$|^x-b3-|datadog|newrelic|request-?id|correlation|^if-none-match$|^x-tierless-session-auth$/i;
 function headerHash(headers) {
     const text = Object.entries(headers).filter(([k, v]) => v && !ASIDE.test(k)).map(([k, v]) => k.toLowerCase() + ":" + v).sort().join("\n");
     let h = 0x811c9dc5;
@@ -50,18 +54,34 @@ function headerHash(headers) {
 }
 const cut = (s, at) => { const i = s.indexOf(at); return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 1)]; };
 const parse = (address) => {
-    const [path, query] = cut(address, "?");
-    return { segs: path.split("/"), query: query ? query.split("&").map((kv) => (kv.includes("=") ? cut(kv, "=") : [kv, null])) : [] };
+    const [path, query] = cut(address, "?"), turns = new Map();
+    return { segs: path.split("/"), query: (query ? query.split("&") : []).map((kv) => {
+            const [key, v] = kv.includes("=") ? cut(kv, "=") : [kv, null], turn = (turns.get(key) ?? 0) + 1;
+            turns.set(key, turn);
+            return { key, part: "?" + key + (turn > 1 ? " " + turn : ""), v };
+        }) };
 };
 /** Its parts by name: segments by position, query values by key. */
-const partsOf = (a) => new Map([...a.segs.map((v, i) => [String(i), v]), ...a.query.flatMap(([k, v]) => (v === null ? [] : [["?" + k, v]]))]);
-const isId = (v) => /^\d+$/.test(v) || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(v) || (v.length >= 10 && /\d/.test(v) && /[a-z]/i.test(v));
+const partsOf = (a) => new Map([...a.segs.map((v, i) => [String(i), v]), ...a.query.flatMap(({ part, v }) => (v === null ? [] : [[part, v]]))]);
+/** Numbers and UUIDs are ids wherever they are, also with an ending: `42.json`. */
+const isSure = (v) => /^\d+(\.[a-z]+)?$/i.test(v) || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(v);
+const isId = (v) => isSure(v) || (v.length >= 10 && /\d/.test(v) && /[a-z]/i.test(v));
+/** A query value with an id or a date of the test run's own in it. A number of up to 5 digits
+ *  may as well be a page size. */
+const isOwn = (v) => v.split(/%[0-9a-f]{2}|[^\w-]/i).some((w) => w.length > 5 && (isId(w) || /^\d{4}-\d\d-\d\d/.test(w)));
+/** Numbers in these are never ids. */
+const PAGING = /^\?\$?(limit|offset|page|per_?page|page_?(size|number)|size|skip|take|top|first|last|max|start|count)$/i;
 /** Names for requests and pages that leave out the data they are about: what kind of request
  *  it is, `get /projects/ * /builds?page` without the spaces, and what kind of page, ` @/app#/projects/ *`. */
 function namer(data) {
-    const name = (start, segs) => segs.slice(1).reduce((k, s) => k + "/" + (data[k + "/"]?.includes(s) ?? true ? s : "*"), start);
+    const longest = Math.max(0, ...Object.keys(data).map((at) => at.length)); // nothing to look up past it, however long the address
+    const words = (at) => (at.length > longest ? undefined : data[at]);
+    const name = (start, segs) => segs.slice(1).reduce((at, s) => at + "/" + (words(at + "/")?.includes(s) === false ? "*" : s), start);
     return {
-        kind: (method, path) => { const a = parse(path); return method.slice(4) + " " + name("", a.segs) + (a.query.length ? "?" + a.query.map(([q]) => q).join("&") : ""); },
+        kind: (method, address) => {
+            const a = parse(address), path = name("", a.segs);
+            return method.slice(4) + " " + path + (a.query.length ? "?" + a.query.map(({ key, v }) => key + (v === null ? "!" : words(path + "?" + key)?.includes(v) ? "=" + v : "")).join("&") : "");
+        },
         on: (page) => { const [path, hash] = cut(page, "#"); return " " + name("@", parse(path).segs) + name("#", parse(hash).segs); },
     };
 }
@@ -71,12 +91,15 @@ function around(a, page) {
     const [path, hash] = cut(page, "#");
     return new Map([["request ", a], ["page ", parse(path)], ["page #", parse(hash)]].flatMap(([from, x]) => [...partsOf(x)].filter(([, v]) => v).map(([part, v]) => [String(from) + part, v])));
 }
-/** Fill a rule's address in: `{place}` stands for the value there. Null if one is missing. */
+/** Fill a rule's address in: `{place}` stands for the value there. Null if there is none, or
+ *  one that would make it another address: links can hold `..` or `&`. */
+const PLACES = /\{((?:page|request|answer) [^}]+)\}/g;
 const fill = (get, value) => {
     let whole = true;
-    const address = get.replace(/\{([^}]+)\}/g, (_, place) => { const v = value(place); whole &&= v !== undefined; return v ?? ""; });
+    const address = get.replace(PLACES, (_, place) => { const v = value(place); whole &&= v !== undefined && !/[/\\?#&\s]|^(\.|%2e){1,2}$/i.test(v); return v ?? ""; });
     return whole ? address : null;
 };
+const isCopy = (s) => s.search(PLACES) >= 0;
 // Values inside an answer, by place: `answer [0].id`, and `answer @location` for the last
 // part of a Location header, the id of what a write created.
 const bodyOf = (env) => { try {
@@ -150,8 +173,9 @@ export function recordRequests(exec, sink) {
         }
         finally {
             const ok = isOk(env), places = ok ? placesIn(env) : undefined;
-            sink({ s, n, at, ms: Math.round((performance.now() - t0) * 10) / 10, name: req.name, path, page: req.page, ...(req.prompted ? { prompted: true } : {}), hdr: headerHash(headersOf(req.args)), ok,
-                ...(env?.headers?.etag ? { etag: env.body instanceof RawJsonBody ? env.body.text.length : 0 } : {}), ...(Object.keys(from).length ? { from } : {}),
+            sink({ s, n, at, ms: Math.round((performance.now() - t0) * 10) / 10, name: req.name, path, page: req.page, ...(req.prompted ? { prompted: true } : {}), ok,
+                hdr: headerHash(headersOf(req.args)),
+                ...(env && isLarge(env) ? { large: true } : {}), ...(Object.keys(from).length ? { from } : {}),
                 ...(places ? { has: [...places.values()].flat() } : {}) });
             if (places) {
                 answers.push({ n, places });
@@ -161,22 +185,22 @@ export function recordRequests(exec, sink) {
         }
     };
 }
-const loadsOf = (all) => new Set(all.map((x) => x.t.s)).size;
+const loadsOf = (all) => new Set(all.map((r) => r.s)).size;
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
- *  at least `share` of the requests of that kind, seen on `loads` page loads or more. The
- *  search ends where the user acts or news comes in: a read after that has a reason of its
- *  own. It goes on past a write unless the read is one that waits for it. */
-export function learnReads(records, { share = 0.8, loads = 3 } = {}) {
+ *  SHARE of the requests of that kind, seen on LOADS page loads or more. The search ends
+ *  where the user acts or news comes in: a read after that has a reason of its own. It goes
+ *  on past a write unless the read is one that waits for it. */
+export function learnReads(records) {
     const pageLoads = [...groupBy(records, (r) => r.s).values()];
     for (const load of pageLoads)
         load.sort((a, b) => a.n - b.n);
     const data = {};
-    dataPlaces("", records.map((r) => [r.s, parse(r.path).segs]), loads, data);
-    dataPlaces("@", records.map((r) => [r.s, parse(cut(r.page, "#")[0]).segs]), loads, data);
-    dataPlaces("#", records.map((r) => [r.s, parse(cut(r.page, "#")[1]).segs]), loads, data);
+    dataPlaces("", records.map((r) => ({ r, segs: parse(r.path).segs })), data);
+    dataPlaces("@", records.map((r) => ({ r, segs: parse(cut(r.page, "#")[0]).segs })), data);
+    dataPlaces("#", records.map((r) => ({ r, segs: parse(cut(r.page, "#")[1]).segs })), data);
+    operations(records, data);
     const names = namer(data), kinds = new Map(records.map((r) => [r, names.kind(r.name, r.path)])), kind = (r) => kinds.get(r);
-    const large = new Set(records.filter((r) => (r.etag ?? 0) > ETAG_BYTES).map(kind));
-    const first = alwaysFirst(pageLoads, kind, share);
+    const large = new Set(records.filter((r) => r.large).map(kind)), first = alwaysFirst(pageLoads, kind);
     const seen = new Map();
     for (const load of pageLoads) {
         let hdr; // what this page's reads carry
@@ -187,11 +211,11 @@ export function learnReads(records, { share = 0.8, loads = 3 } = {}) {
                 return;
             const answered = t.at + t.ms, followers = [], wrote = [];
             for (const b of load.slice(i + 1)) {
-                if (b.prompted || b.path === t.path || b.at > answered + EARLY_MS)
+                if (b.prompted || (b.path === t.path && b.name === t.name) || b.at > answered + EARLY_MS)
                     break;
                 if (isWrite(b.name))
-                    wrote.push(b);
-                else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && !wrote.some((w) => w.at + w.ms <= b.at && first.get(kind(b))?.has(kind(w))))
+                    wrote.push(kind(b));
+                else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && !wrote.some((w) => first.get(kind(b))?.has(w)) && !followers.some((x) => x.b.path === b.path))
                     followers.push({ t, b });
             }
             for (const k of [kind(t), kind(t) + names.on(t.page)])
@@ -200,15 +224,16 @@ export function learnReads(records, { share = 0.8, loads = 3 } = {}) {
     }
     const after = {}, waits = {};
     for (const [name, all] of seen) {
-        if (new Set(all.map((x) => x.t.s)).size < loads)
+        if (loadsOf(all.map((x) => x.t)) < LOADS)
             continue;
         const found = []; // ms: how long after the answer pages asked
         for (const [k, reads] of groupBy(all.flatMap((x) => x.followers), (x) => kind(x.b))) {
+            const copied = new Set();
             let rest = reads;
             while (rest.length) {
-                const { get, explained } = commonAddress(k, rest), needs = [...get.matchAll(/\{answer ([^}]+)\}/g)].map((m) => m[1]);
-                const could = needs.length ? all.filter((x) => needs.every((at) => x.t.has?.includes(at))) : all; // an answer without the value names nothing to read
-                if (loadsOf(explained) < loads || new Set(explained.map((x) => x.t)).size < share * could.length)
+                const { get, explained } = commonAddress(k, rest, copied), needs = [...get.matchAll(PLACES)].flatMap(([, at]) => (at.startsWith("answer ") ? [at.slice(7)] : []));
+                const could = all.filter((x) => needs.every((at) => x.t.has?.includes(at))); // an answer without the value names nothing to read
+                if (loadsOf(explained.map((x) => x.t)) < LOADS || explained.length < SHARE * could.length)
                     break;
                 found.push({ get, ms: explained.reduce((sum, x) => sum + x.b.at - x.t.at - x.t.ms, 0) / explained.length });
                 waits[k] = [...first.get(k) ?? []];
@@ -220,30 +245,40 @@ export function learnReads(records, { share = 0.8, loads = 3 } = {}) {
     }
     // a page's own list counts only where it differs from what holds on every page
     const same = (a = [], b = []) => a.length === b.length && a.every((x) => b.includes(x));
-    for (const [k, all] of seen)
-        if (k !== kind(all[0].t) && same(after[k], after[kind(all[0].t)]))
+    for (const [k, all] of seen) {
+        const every = kind(all[0].t);
+        if (same(after[k], k === every ? [] : after[every]))
             delete after[k];
-    for (const [k, all] of seen)
-        if (k === kind(all[0].t) && !after[k]?.length)
-            delete after[k];
+    }
     return { data, after, waits };
 }
-/** Where addresses hold data: after these beginnings, half or more of the values look like
- *  ids. A word seen there on `loads` page loads or more is no data. */
-function dataPlaces(start, rows, loads, data, d = 1) {
-    const by = groupBy(rows.filter(([, segs]) => d < segs.length), ([, segs]) => segs[d]), ids = [...by.keys()].filter(isId).length;
+/** Where addresses hold data: after these beginnings there are numbers or UUIDs, or half or
+ *  more of the values look like ids. A word seen there on LOADS page loads or more is no data. */
+function dataPlaces(start, rows, data, d = 1) {
+    const by = groupBy(rows.filter(({ segs }) => d < segs.length), ({ segs }) => segs[d]);
     let words = [...by.keys()];
-    if (ids && ids * 2 >= by.size) {
-        words = data[start + "/"] = words.filter((v) => !isId(v) && (v === "" || new Set(by.get(v).map(([load]) => load)).size >= loads));
-        dataPlaces(start + "/*", rows.filter(([, segs]) => d < segs.length && !words.includes(segs[d])), loads, data, d + 1);
+    const id = words.filter(isId).length * 2 >= by.size ? isId : isSure;
+    if (words.some(id)) {
+        words = data[start + "/"] = words.filter((v) => !id(v) && (v === "" || loadsOf(by.get(v).map((x) => x.r)) >= LOADS));
+        dataPlaces(start + "/*", rows.filter(({ segs }) => d < segs.length && !words.includes(segs[d])), data, d + 1);
     }
     for (const w of words)
-        dataPlaces(start + "/" + w, by.get(w), loads, data, d + 1);
+        dataPlaces(start + "/" + w, by.get(w), data, d + 1);
 }
-/** For each kind of read, the kinds of requests that had been answered in at least `share`
+/** Query values that name what is asked for: `?method=users.list`. There are two or more of
+ *  them, each seen on LOADS page loads or more. */
+function operations(records, data) {
+    const { kind } = namer(data), values = records.flatMap((r) => { const path = cut(cut(kind(r.name, r.path), " ")[1], "?")[0]; return parse(r.path).query.map(({ key, v }) => ({ r, at: path + "?" + key, v: v ?? "" })); });
+    for (const [at, all] of groupBy(values, (x) => x.at)) {
+        const words = [...groupBy(all, (x) => x.v)].filter(([v, of]) => v && !isId(v) && loadsOf(of.map((x) => x.r)) >= LOADS).map(([v]) => v);
+        if (words.length > 1)
+            data[at] = words;
+    }
+}
+/** For each kind of read, the kinds of requests that had been answered in at least SHARE
  *  of the times a page had asked for one shortly before. */
-function alwaysFirst(pageLoads, kind, share) {
-    const times = new Map();
+function alwaysFirst(pageLoads, kind) {
+    const times = new Map(); // had it been answered, each time
     for (const load of pageLoads)
         load.forEach((b, i) => {
             if (!isRead(b.name))
@@ -254,63 +289,63 @@ function alwaysFirst(pageLoads, kind, share) {
                 if (since < EARLY_MS)
                     before.set(kind(x), (before.get(kind(x)) ?? true) && since >= -1);
             }
-            let of = times.get(kind(b));
-            if (!of)
-                times.set(kind(b), (of = new Map()));
-            for (const [k, was] of before) {
-                let n = of.get(k);
-                if (!n)
-                    of.set(k, (n = { asked: 0, answered: 0 }));
-                n.asked++;
-                if (was)
-                    n.answered++;
-            }
+            if (!times.has(kind(b)))
+                times.set(kind(b), new Map());
+            for (const [k, was] of before)
+                put(times.get(kind(b)), k, was);
         });
-    return new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, n]) => n.answered >= share * n.asked).map(([k]) => k))]));
+    return new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, was]) => was.filter(Boolean).length >= SHARE * was.length).map(([k]) => k))]));
 }
 /** The address that explains most of these followers, all of one kind. Each of its parts is
  *  a constant, or copied from the request they follow, from the page's address or from the
- *  answer. An id can also be copied into a longer part: `?at=%2Fpart%2F{page 3}`. Where the
- *  kind has data, a constant is an id of the test run's own and explains nothing. */
-function commonAddress(kind, followers) {
+ *  answer. An id can also be copied into a longer part: `?at=%2Fpart%2F{page 3}`. An id of
+ *  the test run's own is no constant: one where the kind has data, one in a query, or a
+ *  number where an address found before (`copied`) has a copy. */
+function commonAddress(kind, followers, copied) {
     let explained = followers;
     const shape = parse(followers[0].b.path), chosen = new Map(), segs = kind.split("?")[0].split("/");
     for (const part of partsOf(shape).keys()) {
-        const votes = new Map();
+        const votes = new Map(), own = (v) => (part.startsWith("?") ? isOwn(v) || (copied.has(part) && isId(v)) : segs[Number(part)] === "*");
         let data = false;
         for (const x of explained) {
-            const v = partsOf(parse(x.b.path)).get(part), from = new Set(segs[Number(part)] === "*" ? [] : [v]);
+            const v = partsOf(parse(x.b.path)).get(part), from = new Set(own(v) ? [] : [v]);
             for (const [place, w] of around(parse(x.t.path), x.t.page)) {
+                const inside = !isId(w) ? v : v.replace(new RegExp(`(?<=^|[^\\w%.-]|%[0-9A-Fa-f]{2})${w.replace(/[^\w-]/g, "\\$&")}(?![\\w-])`, "g"), `{${place}}`);
                 if (w === v)
                     from.add(`{${place}}`);
-                else if (isId(w) && v.includes(w))
-                    from.add(v.replace(new RegExp(`(?<=^|[^A-Za-z0-9]|%[0-9A-Fa-f]{2})${w.replace(/[^\w-]/g, "\\$&")}(?![A-Za-z0-9])`, "g"), `{${place}}`));
+                else if (inside !== v) {
+                    from.add(inside);
+                    data = true;
+                }
             }
             for (const [n, at] of x.b.from?.[part] ?? [])
                 if (n === x.t.n)
                     from.add(`{answer ${at}}`);
-            data ||= isId(v) || [...from].some((s) => s.includes("{") && !s.startsWith("{"));
+            data ||= isId(v);
             for (const s of from)
                 put(votes, s, x);
         }
         // most votes; if equal, ids are copied and anything else is a constant
-        const unlikely = (s) => (s.includes("{") === data ? 0 : 1);
+        const unlikely = (s) => (isCopy(s) === (data && !PAGING.test(part)) ? 0 : 1);
         const [best, by] = [...votes].sort((a, b) => b[1].length - a[1].length || unlikely(a[0]) - unlikely(b[0]))[0] ?? ["", []];
+        if (isCopy(best))
+            copied.add(part);
         chosen.set(part, best);
         explained = by;
     }
-    const query = shape.query.map(([k, v]) => (v === null ? k : k + "=" + chosen.get("?" + k)));
+    const query = shape.query.map(({ key, part, v }) => (v === null ? key : key + "=" + chosen.get(part)));
     return { get: shape.segs.map((_, i) => chosen.get(String(i))).join("/") + (query.length ? "?" + query.join("&") : ""), explained };
 }
 // ---------------------------------------------------------------- the gateway ----------
+/** Kinds of reads whose answer was too large once, in this process. */
+const tooLarge = new Set();
 /** Serve one page load by the rules. Once a request of the page has its answer, the reads
- *  that follow it are made here, and once those have theirs, the reads that follow them. The
- *  backend sees the reads in the order it would have seen them from the page: each is held
- *  until the answers are in that the page always had when it asked for it.
+ *  that follow it are made here, and once those have theirs, the reads that follow them. Each
+ *  is held while a request is under way that the page always had answered when it asked for it.
  *
  *  The page gets three messages. "ahead": these reads are being made; it goes out before the
- *  answers that would make the page ask for them. "early": the answer to one, or null if it
- *  failed. "late": something was written, so nothing announced before may answer a new
+ *  answers that would make the page ask for them. "early": the answer to one, or null if
+ *  there is none. "late": something was written, so nothing announced before may answer a new
  *  request.
  *
  *  `changed` tells about a write that `exec` did not see. `done` hears how each early answer
@@ -318,7 +353,8 @@ function commonAddress(kind, followers) {
 export function readAhead(exec, rules, peer, done) {
     const { kind: kindOf, on } = namer(rules.data), busy = new Map(); // kinds of requests under way
     const count = (kind, by) => { busy.set(kind, (busy.get(kind) ?? 0) + by); };
-    const out = new Map(); // announced and not used or dropped yet: path -> n
+    const asking = new Set(), unasked = new Set(); // paths: the page is asking for it itself; it was read ahead and the page has not asked since
+    const out = new Set(); // announced, and not used or dropped yet
     let held = [], last = 0, headers; // headers: what the page's reads carry
     const send = (msg, bin) => peer.request(msg, bin).then((r) => r.obj, () => undefined); // undefined: the page is gone
     const changed = () => { if (out.size) {
@@ -326,21 +362,24 @@ export function readAhead(exec, rules, peer, done) {
         void send({ type: "late" });
     } };
     /** A request has its answer: hold the reads that follow it, and make those with nothing left to wait for. */
-    const answered = (name, path, env, { page, tier, chain }) => {
+    const answered = (name, { path, kind, page, tier, above, chain }, env) => {
         if (peer.closed())
             return;
         const renewed = env?.[AUTH_FIELD];
         if (renewed && headers)
             headers = { ...headers, [SESSION_AUTH_HEADER]: renewed.blob };
-        const kind = kindOf(name, path), reads = (headers && isOk(env) && (rules.after[kind + on(page)] ?? rules.after[kind])) || [];
+        const reads = (headers && isOk(env) && (rules.after[kind + on(page)] ?? rules.after[kind])) || [];
         const values = around(parse(path), page);
         const body = reads.some((r) => r.includes("{answer ")) ? bodyOf(env) : undefined;
         for (const get of reads) {
             const p = fill(get, (at) => (at.startsWith("answer ") ? valueAt(env, body, at.slice(7)) : values.get(at)));
-            if (p === null || chain.has(p) || chain.size > MOST || out.has(p) || held.some((r) => r.path === p))
+            if (p === null || chain.has(p) || chain.size > MOST || asking.has(p) || unasked.has(p) || held.some((r) => r.path === p))
+                continue;
+            const k = kindOf("api.get", p);
+            if (above.includes(k) || tooLarge.has(k))
                 continue;
             chain.add(p);
-            held.push({ path: p, kind: kindOf("api.get", p), page, tier, chain });
+            held.push({ path: p, kind: k, page, tier, above: [...above, k], chain });
         }
         const go = [];
         held = held.filter((r) => {
@@ -348,12 +387,13 @@ export function readAhead(exec, rules, peer, done) {
                 return true;
             go.push([++last, r]);
             count(r.kind, 1);
-            out.set(r.path, last);
+            out.add(last);
+            unasked.add(r.path);
             return false;
         });
         if (!go.length)
             return;
-        void send({ type: "ahead", hdr: headerHash(headers), get: go.map(([n, r]) => [n, r.path]) });
+        void send({ type: "ahead", hdr: headerHash(headers), who: cookieId(headers[SESSION_AUTH_HEADER]), get: go.map(([n, r]) => [n, r.path]) });
         for (const [n, r] of go)
             void make(n, r);
     };
@@ -363,12 +403,15 @@ export function readAhead(exec, rules, peer, done) {
             env = await exec({ op: "resource", tier: r.tier, name: "api.get", args: [r.path, undefined, { headers }], raw: true });
         }
         catch { /* the page asks itself */ }
+        if (env && isLarge(env))
+            tooLarge.add(r.kind);
         count(r.kind, -1);
-        answered("api.get", r.path, env, r);
-        const { obj, bin } = isOk(env) ? execReply(env) : { obj: null, bin: undefined };
+        answered("api.get", r, env);
+        const { obj, bin } = env ? execReply(env) : { obj: null, bin: undefined };
         const reply = await send({ type: "early", n, reply: obj }, bin);
-        if (out.get(r.path) === n)
-            out.delete(r.path);
+        out.delete(n);
+        if (reply?.waited !== undefined)
+            unasked.delete(r.path);
         done?.(r.path, reply?.waited);
     };
     return { changed, exec: async (req) => {
@@ -383,45 +426,27 @@ export function readAhead(exec, rules, peer, done) {
             }
             const path = String(req.args[0]), kind = kindOf(req.name, path);
             if (isRead(req.name))
-                headers = Object.fromEntries(Object.entries(headersOf(req.args)).filter(([k]) => !/^if-none-match$/i.test(k)));
+                headers = Object.fromEntries(Object.entries(headersOf(req.args)).filter(([k, v]) => typeof v === "string" && !/^if-none-match$/i.test(k)));
             held = req.prompted ? [] : held.filter((r) => r.path !== path);
+            unasked.delete(path);
+            asking.add(path);
             count(kind, 1);
             let env = null;
             try {
                 return env = await exec(req);
             }
             finally {
+                asking.delete(path);
                 count(kind, -1);
                 if (isWrite(req.name))
                     changed();
-                answered(req.name, path, env, { page: req.page, tier: req.tier, chain: new Set([path]) });
+                answered(req.name, { path, kind, page: req.page, tier: req.tier, above: [], chain: new Set(isRead(req.name) ? [path] : []) }, env);
             }
         } };
 }
-const sessions = new Map(); // by socket
-/** The page wrote something without its session (adapt-auto's direct fetch). */
-export const wroteElsewhere = () => { for (const s of sessions.values())
-    s.late(); };
-/** Tell every session when the page may ask for something new: the user acts, or the app
- *  reads the `data` of a message that brings news from the server or another tab. Messages
- *  inside the page are no news: keycloak-js asks a frame of its own before every request. */
-const CHANNEL = /WebSocket|EventSource|BroadcastChannel/;
-let watching = false;
-function watch() {
-    if (watching)
-        return;
-    watching = true;
-    const news = () => { for (const s of sessions.values())
-        s.news(); };
-    for (const ev of ["pointerdown", "keydown", "input", "change"])
-        addEventListener(ev, news, { capture: true, passive: true });
-    const { get, ...rest } = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
-    Object.defineProperty(MessageEvent.prototype, "data", { ...rest, get() { if (!sessions.has(this.target) && CHANNEL.test(Object.prototype.toString.call(this.target)))
-            news(); return get.call(this); } });
-}
 /** The page's side of one session, once the gateway's hello says it records or reads ahead.
  *  `ask` is called for each request: `from` is what the gateway wants to know about it,
- *  `answer` the early answer, if there is one; null means it failed and the page asks. */
+ *  `answer` the early answer, if there is one; null means the page asks. */
 export function earlyAnswers(peer, socket) {
     const coming = new Map(); // announced, not here yet
     const free = new Map(); // by path: the page may still ask for it
@@ -430,15 +455,15 @@ export function earlyAnswers(peer, socket) {
     const late = () => { for (const e of [...free.values()])
         end(e); };
     let prompted = false;
-    sessions.set(socket, { late, news: () => { prompted = true; late(); } });
+    onNews.set(socket, () => { prompted = true; late(); });
     watch();
-    socket.addEventListener("close", () => { sessions.delete(socket); for (const e of coming.values())
+    socket.addEventListener("close", () => { onNews.delete(socket); for (const e of coming.values())
         e.arrive(null); });
     peer.on("late", () => { late(); return { obj: { type: "ok" } }; });
-    peer.on("ahead", ({ hdr, get }) => {
+    peer.on("ahead", ({ hdr, who, get }) => {
         for (const [n, path] of get) {
             let arrive, ended;
-            const e = { path, hdr, answer: new Promise((r) => { arrive = r; }), arrive: (r) => { arrive(r); }, ended: new Promise((r) => { ended = r; }), end: () => { ended(); } };
+            const e = { path, hdr, who, at: performance.now(), answer: new Promise((r) => { arrive = r; }), arrive: (r) => { arrive(r); }, ended: new Promise((r) => { ended = r; }), end: () => { ended(); } };
             coming.set(n, e);
             free.set(path, e);
             setTimeout(() => { end(e); }, EARLY_MS);
@@ -448,18 +473,19 @@ export function earlyAnswers(peer, socket) {
     peer.on("early", async ({ n, reply }, bin) => {
         const e = coming.get(n), at = performance.now();
         coming.delete(n);
-        if (reply?.value)
-            await applyRotation(reply.value); // a renewed cookie counts even if the answer is never used
-        e.arrive(reply && { obj: reply, bin });
+        if (reply)
+            await applyRotation(reply.value, e.who); // a renewed cookie counts even if the answer is never used
+        const status = reply?.value?.status ?? 0;
+        e.arrive(!reply || (status >= 400 && status < 500) ? null : { obj: reply, bin }); // 4xx: it may have been too early to ask
         await e.ended;
         return { obj: { type: "ok", ...(e.asked === undefined ? {} : { waited: Math.max(0, Math.round(at - e.asked)) }) } };
     });
     return {
         ask(req) {
-            const from = { page: location.pathname + location.search + location.hash, ...(prompted ? { prompted: true } : {}) };
+            const from = { page: location.pathname + location.search + (/^#!?\//.test(location.hash) ? location.hash : ""), ...(prompted ? { prompted: true } : {}) };
             prompted = false;
             const e = isRead(req.name) ? free.get(String(req.args[0])) : undefined;
-            if (!e || e.hdr !== headerHash(headersOf(req.args)))
+            if (!e || performance.now() - e.at > EARLY_MS || e.hdr !== headerHash(headersOf(req.args)) || !sameLogin(e.who))
                 return { from };
             e.asked = performance.now();
             end(e);

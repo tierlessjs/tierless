@@ -58,15 +58,24 @@ export interface CookieSessionAuthOpts {
 
 interface Rotation { blob: string; claim: string }
 
-const rotaters = new Set<(env: unknown) => void | Promise<void>>();
-/** Take in a renewed cookie from an answer that no request here was waiting for
- *  (read-ahead.mts). */
-export const applyRotation = async (env: unknown): Promise<void> => { for (const rotate of rotaters) await rotate(env); };
+/** What tells one sealed cookie from another; "" for none. */
+export const cookieId = (blob?: string | null): string => blob?.slice(-24) ?? "";
+/** The cookies of whoever is signed in: the one a write, the jar or the hello brought, and
+ *  those that reads renewed it to. */
+const login = new Set([""]);
+/** Whether a cookie is of whoever is signed in now (read-ahead.mts). */
+export const sameLogin = (id: string): boolean => login.has(id);
+
+const rotaters = new Set<(env: unknown, renewed: boolean) => void | Promise<void>>();
+/** Take in a renewed cookie from a read that no request here was waiting for, made with the
+ *  cookie `id` (read-ahead.mts). */
+export const applyRotation = async (env: unknown, id: string): Promise<void> => { if (sameLogin(id)) for (const rotate of rotaters) await rotate(env, true); };
 
 export function cookieSessionAuth({ gateway, channelName = "tierless-session-auth", fetchImpl, hello, awaitClaims = false }: CookieSessionAuthOpts): { wrap(inner: Exec): Exec } {
   const f: typeof fetch = fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const base = gateway.replace(/\/$/, "");
   let blob: string | null = null;
+  const use = (next: string | null, renewed: boolean): void => { blob = next; if (!renewed) login.clear(); login.add(cookieId(next)); };
   // preboot join buffer: GET path -> the envelope the gateway pre-fetched at upgrade. A
   // crossing whose path is here returns it instead of round-tripping. Consumed once (a
   // re-fetch then goes to the network, fresh) — boot GETs are read-once.
@@ -78,7 +87,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
   const reseal = async (): Promise<void> => {
     try {
       const r = await f(base + "/__tierless/reseal", { credentials: "include" });
-      if (r.ok) blob = ((await r.json()) as { blob: string | null }).blob;
+      if (r.ok) use(((await r.json()) as { blob: string | null }).blob, false);
     } catch { /* gateway unreachable: crossings go without auth and surface the app's own errors */ }
   };
   // startup: prefer the hello (reseal folded into the ws upgrade). The gateway's own
@@ -90,7 +99,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
   // gateway, or the connection's no-hello safety net) falls back to the HTTP reseal —
   // the pre-hello behavior, unchanged. No hello configured = HTTP reseal.
   let ready = hello
-    ? hello.then((h) => { seedPreboot(h?.preboot); if (h?.blob) blob = h.blob; else if (h?.sealed === undefined) return reseal(); }, () => reseal())
+    ? hello.then((h) => { seedPreboot(h?.preboot); if (h?.blob) use(h.blob, false); else if (h?.sealed === undefined) return reseal(); }, () => reseal())
     : reseal();
 
   const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(channelName);
@@ -109,16 +118,21 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
     return { ...req, args: [path, data, { ...(opts ?? {}), headers: { ...(opts?.headers ?? {}), [SESSION_AUTH_HEADER]: blob } }] };
   };
 
-  const rotateFrom = (env: unknown): void | Promise<void> => {
+  const rotateFrom = (env: unknown, renewed: boolean): void | Promise<void> => {
     const auth = (env as Record<string, unknown> | null)?.[AUTH_FIELD] as Rotation | undefined;
     if (!auth) return;
-    blob = auth.blob;
+    use(auth.blob, renewed);
     delete (env as Record<string, unknown>)[AUTH_FIELD];
     const done = claimThenBroadcast(auth.claim);
     if (awaitClaims) return done;
     void done;
   };
   rotaters.add(rotateFrom);
+  const cross = async (inner: Exec, req: ResourceRequest): Promise<unknown> => {
+    const id = cookieId(blob), env = await inner(attach(req));
+    await rotateFrom(env, req.name === "api.get" && sameLogin(id));
+    return env;
+  };
 
   return {
     wrap: (inner) => async (req) => {
@@ -130,14 +144,10 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
         const path = (rr.args ?? [])[0] as string;
         if (preboot.has(path)) { const env = preboot.get(path); preboot.delete(path); return env; }
       }
-      let env = await inner(attach(req as ResourceRequest));
-      await rotateFrom(env);
+      const env = await cross(inner, rr);
       if ((env as { status?: number } | null)?.status === 401) {
         await reseal();
-        if (blob) {
-          env = await inner(attach(req as ResourceRequest));
-          await rotateFrom(env);
-        }
+        if (blob) return cross(inner, rr);
       }
       return env;
     },

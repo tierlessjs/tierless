@@ -4,7 +4,9 @@
 //
 // Run:  node test/probes/read-ahead.mts
 import { makeHost, answerWith, batchExec, execOver } from "tierless";
-import { recordRequests, learnReads, readAhead, earlyAnswers, wroteElsewhere, EARLY_MS, type ReadRules, type RequestRecord } from "tierless/read-ahead";
+import { axiosAdapter } from "tierless/adapt-axios";
+import { fetchAdapter } from "tierless/adapt-fetch";
+import { recordRequests, learnReads, readAhead, earlyAnswers, EARLY_MS, type ReadRules, type RequestRecord } from "tierless/read-ahead";
 import { AUTH_FIELD, SESSION_AUTH_HEADER, cookieSessionAuth } from "tierless/adapt-session-auth";
 import { makePeer, RawJsonBody } from "tierless/transport";
 import type { Exec, Peer, ResourceRequest } from "../../packages/tierless/src/types.mjs";
@@ -17,8 +19,10 @@ console.log("Probe: learned read-ahead\n");
 
 // ---- the parts of a browser the page's side touches ---------------------------------------
 const g = globalThis as { location?: unknown; addEventListener?: unknown };
-const onUser: (() => void)[] = [];
-g.addEventListener = (_: string, cb: () => void) => { onUser.push(cb); };
+const onUser = new Map<string, () => void>();
+g.addEventListener = (ev: string, cb: () => void) => { onUser.set(ev, cb); };
+const crashed: unknown[] = [];
+process.on("unhandledRejection", (e) => { crashed.push(e); });
 const goTo = (address: string): void => { const u = new URL(address, "http://app"); g.location = { pathname: u.pathname, search: u.search, hash: u.hash }; };
 
 interface Env { status: number; headers?: Record<string, string>; body?: any; [k: string]: unknown }
@@ -34,7 +38,7 @@ function open(backend: Backend, { by, record, batch }: { by?: ReadRules; record?
   const exec: Exec = async (req) => {
     saw.push(req.name.slice(4) + " " + String(req.args[0]));
     const { body, ...env } = await backend(String(req.args[0]), req);
-    return body === undefined ? env : { ...env, body: req.raw ? new RawJsonBody(JSON.stringify(body)) : body };
+    return body === undefined ? env : { ...env, body: req.raw && typeof body !== "string" ? new RawJsonBody(JSON.stringify(body)) : body };
   };
   const inbox: ((obj: any, bin: Uint8Array | null) => void)[] = [];
   const end = (mine: number): Peer => makePeer({
@@ -60,7 +64,7 @@ function open(backend: Backend, { by, record, batch }: { by?: ReadRules; record?
   };
   return { get: (path: string, headers?: Record<string, string>) => request("get", path, headers), post: (path: string) => request("post", path), request, peer, asked, saw, sent, ended, host, ahead, close: () => { for (const f of closing) f(); } };
 }
-const act = (): void => { for (const f of onUser) f(); };
+const act = (ev = "pointerdown"): void => { onUser.get(ev)!(); };
 /** The app reads a message that came this way. */
 const message = (channel: string): void => {
   const from = Object.defineProperty(new EventTarget(), Symbol.toStringTag, { value: channel }), e = new MessageEvent("message", { data: "x" });
@@ -127,7 +131,7 @@ check("what a page always had when it asked", eq(rules.waits["get /api/ws/*/me?f
   check("two page loads teach nothing, three do", eq(learnReads(of(0, 1)).after, {}) && !eq(learnReads(of(0, 1, 2)).after, {}));
   const learnsMe = (f: (r: RequestRecord) => RequestRecord): boolean => JSON.stringify(learnReads(records.map((r) => (r.path.includes("/me") ? f(r) : r))).after).includes("/me");
   check("no rule for a read that fails or that sends other headers", learnsMe((r) => r) && !learnsMe((r) => ({ ...r, ok: false })) && !learnsMe((r) => ({ ...r, hdr: 1 })));
-  check("an ETag is fine on a small answer; a large one is left to the browser's own copy", learnsMe((r) => ({ ...r, etag: 2_000 })) && !learnsMe((r) => ({ ...r, etag: 200_000 })));
+  check("no rule for an answer that is not worth sending early", learnsMe((r) => r) && !learnsMe((r) => ({ ...r, large: true })));
 }
 
 {
@@ -160,7 +164,7 @@ const WS = `/api/ws/${id(8)}`, ME = WS + "/me?full=true";
   check("a write brings what it created along", eq(p.asked.slice(1), ["post " + WS + "/notes"]), p.asked);
 }
 
-// ---- the backend sees them in the page's order -------------------------------------------------
+// ---- each waits for what it needs ---------------------------------------------------------------
 /** A backend that takes its time and notes when it starts and ends each request. */
 const timed = (takes: (path: string) => number | Promise<unknown>) => {
   const log: string[] = [];
@@ -241,9 +245,49 @@ const gate = (): { open(): void; passed: Promise<unknown> } => { let open!: () =
   const some = await learn(backend, (i) => (i > 30 ? "/app/print" : "/app/list"), async (p, i) => { await p.get("/api/me"); if (i <= 30) await p.get("/api/menu"); }, 33);
   check("so has a kind of page where nothing follows", eq(some.after, { "get /api/me": ["/api/menu"], "get /api/me @/app/print#": [] }), some.after);
   const twice = await learn(backend, () => "/app/", async (p) => { for (let i = 0; i < 12; i++) { await p.get("/api/jobs"); await p.get("/api/news"); } });
-  check("a request made again does not follow itself", eq(twice.after, { "get /api/jobs": ["/api/news"], "get /api/news": ["/api/jobs"] }), twice.after);
+  check("a read made again does not follow itself", eq(twice.after, { "get /api/jobs": ["/api/news"], "get /api/news": ["/api/jobs"] }), twice.after);
   const { after: general } = await learn(backend, (i) => `/app/p${"abcd"[i]}`, async (p) => { await p.get("/api/me"); await p.get("/api/menu"); });
   check("what holds on every page is kept once, for pages the test run did not see", eq(general, { "get /api/me": ["/api/menu"] }), general);
+}
+{
+  const plain: Backend = (path, req) => (req.name === "api.post" ? { status: 201 } : { status: 200, body: { path } });
+  const teach = async (at: (i: number) => string, script: (p: Page, i: number) => Promise<unknown>, backend = plain, loads?: number): Promise<ReadRules["after"]> => (await learn(backend, at, script, loads)).after;
+  /** Ask for all of these, one after the other. */
+  const all = async (p: Page, ...paths: string[]): Promise<void> => { for (const path of paths) await p.get(path); };
+
+  // one project and one user in the test data: every number is a 1
+  const ones = await teach(() => "/projects/1", (p) => all(p, "/api/me", "/api/tasks?project=1&owner=1&page=1&limit=1&$top=1"), () => ({ status: 200, body: { user: 1 } }));
+  check("page numbers and sizes are no ids", eq(ones["get /api/me"], ["/api/tasks?project={page 2}&owner={page 2}&page=1&limit=1&$top=1"]), ones);
+  const own = await teach((i) => `/orders/${i}`, (p) => all(p, "/api/me", "/api/users/1234", `/api/tasks?ws=${id(6)}`, "/api/tasks?from=2026-12-26", "/api/files?access_token=eyJhbGci0iJ9.eyJ1c2Vy", "/api/icons?max=100&at=%2Fparts%2Findex%2Fall"));
+  check("an id, a date or a token of the test run's own gets into no rule, in a query either", eq(own["get /api/me"], ["/api/icons?max=100&at=%2Fparts%2Findex%2Fall"]), own);
+  const inside = await teach(() => "/orders/20", (p) => all(p, "/api/me", "/api/tasks?q=status%20%3D%20open&days=30&ids=4,20,5"));
+  check("an escape or part of a number is no id", eq(inside["get /api/me"], ["/api/tasks?q=status%20%3D%20open&days=30&ids=4,{page 2},5"]), inside);
+  const rows = await teach(() => "/items", (p) => all(p, "/api/items", "/api/thumbs?item=101&w=64", "/api/thumbs?item=102&w=64", "/api/thumbs?item=103&w=64"), () => ({ status: 200, body: [{ id: 101 }, { id: 102 }, { id: 103 }] }));
+  check("nor do the ids of a list's other items", eq(rows["get /api/items"], ["/api/thumbs?item={answer [0].id}&w=64"]), rows);
+  const keys = await teach(() => "/tasks", (p, i) => all(p, "/api/me", "/api/tasks?s[]=open&s[]=late", i === 1 ? "/api/projects?page=1&filter=open" : "/api/projects?page=1&filter"), plain, 6);
+  check("a query key without a value, and one that is there twice", eq(keys["get /api/me"], ["/api/tasks?s[]=open&s[]=late", "/api/projects?page=1&filter"]), keys);
+  const words = await teach((i) => (i % 2 ? "/home" : `/projects/${id(i)}`), (p, i) => (i % 2 ? all(p, "/api/me", "/api/projects/recent", "/api/projects/stats", "/api/projects/tags") : all(p, "/api/me", `/api/projects/${id(i % 4)}`, `/api/projects/${id(i % 4)}/tasks`)), plain, 8);
+  check("an id is one beside many words, too", eq(words["get /api/projects/*"], ["/api/projects/{request 3}/tasks"]) && eq(words["get /api/projects/recent"], ["/api/projects/stats", "/api/projects/tags"]), words);
+  const ending = await teach((i) => `/orders/${i}`, (p, i) => all(p, "/api/me", `/orders/${i}.json`));
+  check("and one with an ending", eq(ending["get /api/me"], ["/orders/{page 2}.json"]), ending);
+  const rpc = await teach(() => "/", (p) => all(p, "/rpc?method=me", "/rpc?method=menu&limit=5", "/rpc?method=news"));
+  check("a query can say what is asked for", eq(rpc["get /rpc?method=me"], ["/rpc?method=menu&limit=5", "/rpc?method=news"]), rpc);
+  const json = await teach(() => "/", (p) => all(p, "/api/me", '/api/tasks?filter={"a":"b c"}')), served = open(plain, { by: { data: {}, after: json, waits: {} } });
+  await all(served, "/api/me", '/api/tasks?filter={"a":"b c"}');
+  check("braces in an address are only braces", served.asked.length === 1, [json, served.asked]);
+  const often = await teach(() => "/", async (p) => { await all(p, "/api/me", "/api/realm", "/api/who"); await wait(40); await p.get("/api/realm"); });
+  check("a read made twice has the place of the first", eq(often["get /api/me"], ["/api/realm", "/api/who"]), often);
+  const save = async (p: Page): Promise<void> => { await p.get("/api/x"); act(); await p.post("/api/notes"); await all(p, "/api/notes", "/api/stats"); };
+  const saved = open(plain, { by: await learn(plain, () => "/", save) });
+  await save(saved);
+  check("what was written is read again, and what follows that", eq(saved.asked, ["get /api/x", "post /api/notes"]) && eq(saved.saw, ["get /api/x", "post /api/notes", "get /api/notes", "get /api/stats"]), [saved.asked, saved.saw]);
+
+  const sizes: Record<string, Env> = { "/api/doc": { status: 200, headers: { etag: "1" }, body: "x".repeat(60_000) }, "/api/list": { status: 200, headers: { etag: "1" }, body: ["x".repeat(60_000)] }, "/api/small": { status: 200, headers: { etag: "1" }, body: ["x"] }, "/api/plain": { status: 200, body: ["x".repeat(60_000)] } };
+  const big = await teach(() => "/", (p) => all(p, "/api/me", ...Object.keys(sizes)), (path, req) => sizes[path] ?? plain(path, req));
+  check("a large answer with an ETag is left to the browser's own copy", eq(big["get /api/me"], ["/api/small", "/api/plain"]), big);
+  const pages: RequestRecord[] = [];
+  for (const at of ["/app/send?x=1#key=onlyForTheBrowser", "/app/#/orders/5", "/app/#!/orders/5"]) { goTo(at); await open(plain, { record: pages }).get("/api/me"); }
+  check("what a page keeps behind the # stays there, unless it is a route", eq(pages.map((r) => r.page), ["/app/send?x=1", "/app/#/orders/5", "/app/#!/orders/5"]), pages);
 }
 goTo(`/app/#/${id(8)}/projects`);
 
@@ -271,10 +315,15 @@ goTo(`/app/#/${id(8)}/projects`);
   const again = async (between: (p: ReturnType<typeof open>) => unknown, headers: Record<string, string> = H): Promise<boolean> => { const p = open(app, { by: rules }); await p.get("/api/settings"); await between(p); await p.get(WS, headers); return p.asked.length > 1; };
   const atGateway = (name: string) => async (p: ReturnType<typeof open>): Promise<void> => { await p.ahead!.exec({ op: "resource", tier: "server", name: "api." + name, args: ["/api/x"] }); await wait(5); };
   check("(nothing in between: no second round trip)", !await again(() => {}));
-  check("the page asks itself after the user acted", await again(act));
+  for (const ev of ["pointerdown", "keydown", "input", "change"]) check(`the page asks itself after a ${ev}`, await again(() => { act(ev); }));
   for (const c of ["WebSocket", "EventSource", "BroadcastChannel"]) check(`after a message on a ${c}`, await again(() => { message(c); }));
   check("not after one from inside the page", !await again(() => { for (const c of ["Window", "Worker", "MessagePort"]) message(c); }));
-  check("after a write that went past the session", await again(wroteElsewhere));
+  const hears = (listen: (c: BroadcastChannel, heard: () => void) => void) => async (): Promise<void> => { const [a, b] = [new BroadcastChannel("x"), new BroadcastChannel("x")]; await new Promise<void>((r) => { listen(a, r); b.postMessage(1); }); a.close(); b.close(); };
+  check("after one whose listener does not look at it", await again(hears((c, heard) => { c.onmessage = () => { heard(); }; })) && await again(hears((c, heard) => { c.addEventListener("message", () => { heard(); }); })));
+  const never: Exec = () => { throw new Error("crossed"); }, xhr = axiosAdapter({ exec: never, fallback: async () => ({ status: 200 }) }), plainFetch = fetchAdapter({ exec: never, fetchImpl: async () => new Response("{}") });
+  check("after an upload, which the browser sends itself", await again(() => xhr({ method: "post", url: "/api/x", baseURL: "http://app", data: new FormData() })) && await again(() => plainFetch("http://app/api/x", { method: "POST", body: new FormData() })));
+  check("after a write to another origin", await again(() => xhr({ method: "put", url: "http://files/x", baseURL: "http://app", headers: {} })));
+  check("not after a read the browser makes itself", !await again(() => xhr({ url: "http://files/x", baseURL: "http://app" })) && !await again(() => plainFetch("http://app/logo.svg")));
   check("after code at the gateway wrote", await again(atGateway("delete")));
   check("after it called something unknown", await again(atGateway("quote")));
   check("after a run there that may have written", await again((p) => { p.ahead!.changed(); return wait(5); }));
@@ -284,7 +333,9 @@ goTo(`/app/#/${id(8)}/projects`);
   check("and nothing is read ahead for code there", p.sent.length === 0 && p.saw.length === 2, p.saw);
   check("with other headers", await again(() => {}, { authorization: "Bearer other" }));
   check("but not with another CSRF token or trace id, an empty header, or a check of the browser's copy", !await again(() => {}, { ...H, "X-CSRFToken": "a", traceparent: "00-1-2-01", "X-Request-Id": "7", "X-Extra": "", "if-none-match": '"1"' }));
-  check(`after ${EARLY_MS} ms`, await again(() => wait(EARLY_MS + 20)));
+  let told = 0;
+  check(`after ${EARLY_MS} ms, and the gateway hears of it`, await again(async (p) => { await wait(EARLY_MS + 30); told = p.ended.length; }) && told > 0, told);
+  check("even if the page was too busy for its timers", await again(() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, EARLY_MS + 20); }));
 }
 {
   const p = open((path, req) => (path === WS ? { status: 404, body: {} } : app(path, req)), { by: rules });
@@ -302,22 +353,61 @@ goTo(`/app/#/${id(8)}/projects`);
   check("the check of one copy is not sent for another", eq(conditional, ["/api/settings"]), conditional);
 }
 {
-  const endless = open((path) => ({ status: 200, body: { next: Number(path.slice(3)) + 1 } }), { by: { data: { "/n/": [] }, after: { "get /n/*": ["/n/{answer next}"] }, waits: {} } });
-  await endless.get("/n/1"); await wait(100);
-  check("an endless chain stops", endless.saw.length > 10 && endless.saw.length <= 51, endless.saw.length);
+  const p = open((path, req) => (path === WS ? { status: 504, body: { why: "slow" } } : app(path, req)), { by: rules });
+  await p.get("/api/settings");
+  check("a backend that fails is not asked twice", (await p.get(WS)).status === 504 && p.saw.filter((x) => x === "get " + WS).length === 1, p.saw);
 }
 {
-  // cookie sessions: an answer renews the cookie, and the reads after it must carry the new one
-  const cookies: (string | undefined)[] = [];
-  const renew = (at: string, blob: string): Backend => (path, req) => { cookies.push((req.args[2] as { headers: Record<string, string> }).headers[SESSION_AUTH_HEADER]); return { ...app(path, req) as Env, ...(path === at ? { [AUTH_FIELD]: { blob, claim: "c" } } : {}) }; };
-  let p = open(renew("/api/settings", "second"), { by: rules });
-  const as = cookieSessionAuth({ gateway: "http://gw", hello: Promise.resolve({ blob: "first" }), fetchImpl: async () => new Response("{}") }).wrap((r) => execOver(p.peer, r));
-  await p.request("get", "/api/settings", H, as); await p.request("get", WS, H, as);
-  check("reads after a renewed cookie carry the new one, and are used", p.asked.length === 1 && eq(cookies, ["first", "second", "second"]), [p.asked, cookies]);
-  p = open(renew(WS, "third"), { by: rules }); cookies.length = 0;
-  await p.request("get", "/api/settings", H, as); await wait(10); act();
-  await p.request("get", "/api/x", H, as);
-  check("one renewed by an early answer is used from then on, and kept if nobody asks for that answer", eq(cookies, ["second", "second", "third", "third"]), cookies);
+  // three independent reads. They follow each other in the rules because the test run was slow
+  const some: Record<string, string[]> = { "get /a": ["/b", "/c"], "get /poll": ["/b"], "get /list": ["/long", "/tagged", "/b"] }, by: ReadRules = { data: {}, after: some, waits: {} };
+  const answers: Record<string, Env> = { "/long": { status: 200, body: "x".repeat(1_000_001) }, "/tagged": { status: 200, headers: { etag: "1" }, body: "x".repeat(60_000) } };
+  const backend: Backend = async (path) => { await wait(({ "/a": 5, "/b": 15, "/c": 15 })[path] ?? 0); return answers[path] ?? { status: 200, body: {} }; };
+  const p = open(backend, { by });
+  await Promise.all([p.get("/a"), p.get("/b"), p.get("/c")]);
+  check("what the page is asking for itself is not read ahead", p.saw.length === 3, p.saw);
+  const q = open(backend, { by }), times = (): number => q.saw.filter((x) => x === "get /b").length;
+  for (let i = 0; i < 3; i++) { await q.get("/poll"); await wait(20); act(); await wait(5); }
+  check("a read the page did not ask for is not made again", times() === 1, q.saw);
+  await q.get("/b"); act(); await q.get("/poll"); await wait(20); await q.get("/b");
+  check("until the page asks for it", times() === 3 && q.asked.at(-1) === "get /poll", [q.saw, q.asked]);
+  const s = open(backend, { by: { data: {}, after: { "get /poll": ["/b", "/c"] }, waits: {} } });
+  for (let i = 0; i < 2; i++) { await s.get("/poll"); await s.get("/b"); await s.get("/c"); await wait(5); }
+  check("one it did ask for is, every time", eq(s.asked, ["get /poll", "get /poll"]), s.asked);
+  await s.get("/poll"); await s.get("/b"); await wait(5); await s.post("/w"); await s.get("/c");
+  check("after a write none is left, whichever were used before", s.asked.at(-1) === "get /c", s.asked);
+  // the user acts, the page asks for itself, and only then does the gateway hear that its answer was not used
+  const r = open(backend, { by });
+  await r.get("/poll"); act(); await r.get("/b"); await wait(20); await r.get("/poll"); await r.get("/b");
+  check("nor is a read forgotten that the page asked for itself", eq(r.asked, ["get /poll", "get /b", "get /poll"]), r.asked);
+  await open(backend, { by }).get("/list"); await wait(40);
+  const next = open(backend, { by });
+  await next.get("/list"); await wait(20);
+  check("an answer that was too large once is not read ahead for the next page", eq(next.saw, ["get /list", "get /b"]), next.saw);
+}
+{
+  // what comes from a page can be anything
+  const link = async (part: string): Promise<string[]> => { goTo("/app/#/" + part); const p = open(app, { by: rules }); await p.get("/api/settings"); await wait(20); return p.saw; };
+  for (const part of ["..", "%2e%2E", ".%2e", "..\\\\..\\\\invites", "7#b", "7&admin=1"]) check(`a link with ${part} in it makes the gateway read nothing else`, eq(await link(part), ["get /api/settings"]), await link(part));
+  check("(a normal one does)", (await link("7")).length === 3);
+  goTo(`/app/#/${id(8)}/projects`);
+  const ws = gate(), p = open(timed((path) => (path === WS ? ws.passed : 0)).backend, { by: rules });
+  await p.get("/api/settings"); await p.get("/api/x", { a: { toString: null } } as never);
+  ws.open(); await wait(20);
+  check("a header that is no text does not end the gateway", crashed.length === 0 && p.saw.includes("get " + ME), [crashed, p.saw]);
+  const t0 = performance.now();
+  for (const x of ["/", "/&a"]) await p.ahead!.exec({ op: "resource", tier: "server", name: "api.get", args: [x === "/" ? x.repeat(40_000) : "/" + "a".repeat(40_000) + "?" + x.repeat(40_000)], page: "/app/" + "#/".repeat(20_000) } as ResourceRequest);
+  check("a long address costs no more than its length", performance.now() - t0 < 300, performance.now() - t0);
+}
+{
+  const endless = open((path) => ({ status: 200, body: { next: Number(path.slice(3)) + 1 } }), { by: { data: { "/n/": [] }, after: { "get /n/*": ["/n/{answer next}"] }, waits: {} } });
+  await endless.get("/n/1"); await wait(100);
+  check("a poll that sends back what it got does not set itself off", endless.saw.length === 2, endless.saw.length);
+  const turns = open((path) => ({ status: 200, body: { next: Number(path.split("=")[1]) + 1 } }), { by: { data: {}, after: { "get /a?n": ["/b?n={answer next}"], "get /b?n": ["/a?n={answer next}"] }, waits: {} } });
+  await turns.get("/a?n=1"); await wait(100);
+  check("nor do two that take turns", eq(turns.saw, ["get /a?n=1", "get /b?n=2", "get /a?n=3"]), turns.saw);
+  const n = 60, long = open((path) => ({ status: 200, body: { path } }), { by: { data: {}, after: Object.fromEntries(Array.from({ length: n }, (_, i) => [`get /n${i}`, [`/n${i + 1}`]])), waits: {} } });
+  await long.get("/n0"); await wait(200);
+  check("a chain ends somewhere", long.saw.length > 40 && long.saw.length <= 51, long.saw.length);
 }
 {
   const p = open(async (path) => { if (path === WS) await wait(50); return { status: 200, body: {} }; }, { by: rules });
@@ -329,8 +419,54 @@ goTo(`/app/#/${id(8)}/projects`);
   await q.get("/api/settings"); q.close(); ws.open(); await wait(20);
   check("nothing more is read for a page that is gone", eq(q.saw, ["get /api/settings", "get " + WS]) && eq(q.ended, [[WS, undefined]]), [q.saw, q.ended]);
 }
+// ---- the session cookie. Last, because from here on somebody is signed in ---------------------
+{
+  // cookie sessions: an answer renews the cookie, and the reads after it must carry the new one
+  const cookies: (string | undefined)[] = [];
+  const renew = (at: string, blob: string): Backend => (path, req) => { cookies.push((req.args[2] as { headers: Record<string, string> }).headers[SESSION_AUTH_HEADER]); return { ...app(path, req) as Env, ...(path === at ? { [AUTH_FIELD]: { blob, claim: "c" } } : {}) }; };
+  let p = open(renew("/api/settings", "second"), { by: rules });
+  const as = cookieSessionAuth({ gateway: "http://gw", hello: Promise.resolve({ blob: "first" }), fetchImpl: async () => new Response('{"blob":"bob"}') }).wrap((r) => execOver(p.peer, r));
+  await p.request("get", "/api/settings", H, as); await p.request("get", WS, H, as);
+  check("reads after a renewed cookie carry the new one, and are used", p.asked.length === 1 && eq(cookies, ["first", "second", "second"]), [p.asked, cookies]);
+  p = open(renew(WS, "third"), { by: rules }); cookies.length = 0;
+  await p.request("get", "/api/settings", H, as); await wait(10); act();
+  await p.request("get", "/api/x", H, as);
+  check("one renewed by an early answer is used from then on, and kept if nobody asks for that answer", eq(cookies, ["second", "second", "third", "third"]), cookies);
+  p = open((path, req) => (path === WS ? { ...renew(WS, "fourth")(path, req) as Env, status: 404 } : renew("", "")(path, req)), { by: rules }); cookies.length = 0;
+  await p.request("get", "/api/settings", H, as); await wait(10);
+  await p.request("get", "/api/x", H, as);
+  check("also if that read failed", eq(cookies, ["third", "third", "fourth", "fourth"]), cookies);
+  p = open(renew(WS, "fourth!"), { by: rules });
+  await p.request("get", "/api/settings", H, as); await wait(10); await p.request("get", WS, H, as);
+  check("one that renews it is itself used", eq(p.asked, ["get /api/settings"]), p.asked);
+  // a login while an early read is under way, which renews the cookie from before it
+  const ws = gate(), login = renew("/api/login", "alice"), late = renew(WS, "fourth+");
+  p = open(async (path, req) => { const env = await (path === WS ? late : login)(path, req); if (path === WS) await ws.passed; return env; }, { by: rules }); cookies.length = 0;
+  await p.request("get", "/api/settings", H, as); await p.request("post", "/api/login", H, as); ws.open(); await wait(20);
+  await p.request("get", "/api/x", H, as);
+  check("but not if somebody signed in meanwhile", cookies.at(-1) === "alice", cookies);
+  // a read of the one before was on its way during the login, and brings others along
+  const guest = renew("", ""), carol = renew("/api/login", "carol");
+  p = open((path, req) => (path === "/api/login" ? carol : guest)(path, req), { by: rules });
+  await p.request("post", "/api/login", H, as); await p.get("/api/settings", { ...H, [SESSION_AUTH_HEADER]: "alice" }); await wait(10); cookies.length = 0;
+  await p.request("get", WS, H, as);
+  check("nobody gets what was read for the one before", eq(cookies, ["carol"]), [cookies, p.saw]);
+  // or was, when its answer renews the cookie: the page is the one before again
+  const slow = gate(), dave = renew("/api/login", "dave"), back = renew("/api/x", "carol+");
+  p = open(async (path, req) => { const env = await (path === "/api/x" ? back : dave)(path, req); if (path === "/api/x") await slow.passed; return env; }, { by: rules });
+  const x = p.request("get", "/api/x", H, as); await wait(5);
+  await p.request("post", "/api/login", H, as); await p.request("get", "/api/settings", H, as); await wait(10); slow.open(); await x; cookies.length = 0;
+  await p.request("get", WS, H, as);
+  check("or for the one after", eq(cookies, ["carol+"]), [cookies, p.saw]);
+  // another tab signed in: the cookie comes from the jar
+  let out = false;
+  p = open((path, req) => (path === "/api/x" && !out ? (out = true, { status: 401 }) : guest(path, req)), { by: rules });
+  await p.request("get", "/api/settings", H, as); await wait(10); await p.request("get", "/api/x", H, as); cookies.length = 0;
+  await p.request("get", WS, H, as);
+  check("whichever way the other one signed in", eq(cookies, ["bob"]), [cookies, p.saw]);
+}
 
 const { pass, fail } = counts();
 if (fail) { console.log(`\nFAIL (${pass} passed, ${fail} failed)`); process.exit(1); }
-console.log(`\nOK — learned read-ahead: a test run teaches which reads follow which, the gateway makes them in the page's order, and no answer outlives a write, a user's action, a message or its use (${pass} checks)`);
+console.log(`\nOK — learned read-ahead: a test run teaches which reads follow which, the gateway makes them, and no answer outlives a write, a user's action, a message or its use (${pass} checks)`);
 process.exit(0);

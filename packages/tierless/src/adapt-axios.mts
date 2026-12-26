@@ -16,6 +16,7 @@
 // Browser-pinned configs — progress callbacks, blob/stream responses — are intrinsic
 // browser behavior, not transportable I/O: they fall through to `fallback` (axios's own
 // default adapter), and placement must not migrate across them.
+import { pastSession } from "./news.mjs";
 import type { Exec } from "./types.mjs";
 
 /** The subset of an axios config the adapter reads (structurally — no axios dependency). */
@@ -147,7 +148,7 @@ export function axiosAdapter({ exec, fallback, crossCredentialed, crossTimeouts 
   return async function tierlessAxiosAdapter(config: AxiosishConfig): Promise<unknown> {
     if (pinned(config, { crossCredentialed, crossTimeouts })) {
       if (!fallback) throw new Error("tierless axios adapter: browser-pinned config (progress/blob) needs a fallback adapter");
-      return fallback(config);
+      return pastSession(config.method, fallback(config));
     }
 
     const method = (config.method || "get").toLowerCase();
@@ -169,7 +170,7 @@ export function axiosAdapter({ exec, fallback, crossCredentialed, crossTimeouts 
     // is external I/O — stock behavior via the fallback, never a tier crossing
     if (joined.origin !== baseOrigin) {
       if (!fallback) throw new Error("tierless axios adapter: cross-origin request needs a fallback adapter: " + joined.origin);
-      return fallback(config);
+      return pastSession(config.method, fallback(config));
     }
     let path = joined.pathname + joined.search;
     if (config.params) {

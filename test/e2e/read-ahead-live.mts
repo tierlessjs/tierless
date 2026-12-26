@@ -5,10 +5,10 @@
 //
 //   - the startup chain (three reads, each after the answer before) costs one round trip,
 //     and the measured I/O wait falls with it
-//   - the backend sees the same requests in the same order, none before the answer it needs
+//   - the backend sees the same requests, none before the answer it needs
 //   - ids copied from an answer and from a write's Location header are filled in right
 //   - what may have changed is read again: after a click, after a write, and after a push
-//     on the app's own EventSource
+//     on the app's own EventSource, whether its handler looks at the message or not
 //   - a cookie renewed by an early answer reaches the browser
 //   - a gateway that neither records nor reads ahead tells the page nothing and gets
 //     nothing extra
@@ -167,7 +167,9 @@ await served.click("run"); await served.did("ran");
 check("a read after a push sees what the push was about", (await served.seen()).at(-1)![2].state === "finished" && hits.filter((h) => h === "GET /api/runs/" + [...runs.keys()].at(-1)).length === 1, JSON.stringify((await served.seen()).at(-1)));
 const asks = (between: string): Promise<void> => served.page.evaluate(`(async () => { await api("/api/settings"); ${between}; await api("/api/ws/${id(4)}"); })()`);
 const own = async (between: string): Promise<boolean> => { const n = crossed("served.jsonl").length; await asks(between); return crossed("served.jsonl").length - n === 2; };
-check("after the user acted the page asks for itself", !await own("") && await own(`document.body.dispatchEvent(new Event("input", { bubbles: true }))`));
+const heard = `await new Promise((r) => { const [a, b] = [new BroadcastChannel("x"), new BroadcastChannel("x")]; a.onmessage = () => { r(); }; b.postMessage(1); })`;
+check("so it does after a message its handler does not look at", await own(heard));
+check("and after the user acted, not otherwise", !await own("") && await own(`document.body.dispatchEvent(new Event("input", { bubbles: true }))`));
 
 // ---- a cookie session ------------------------------------------------------------------------------
 {

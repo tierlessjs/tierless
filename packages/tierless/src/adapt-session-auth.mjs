@@ -3,15 +3,25 @@
 export const SESSION_AUTH_HEADER = "x-tierless-session-auth";
 /** The rotation annotation key on an exec envelope. Stripped here before the app sees it. */
 export const AUTH_FIELD = "__tierlessAuth";
+/** What tells one sealed cookie from another; "" for none. */
+export const cookieId = (blob) => blob?.slice(-24) ?? "";
+/** The cookies of whoever is signed in: the one a write, the jar or the hello brought, and
+ *  those that reads renewed it to. */
+const login = new Set([""]);
+/** Whether a cookie is of whoever is signed in now (read-ahead.mts). */
+export const sameLogin = (id) => login.has(id);
 const rotaters = new Set();
-/** Take in a renewed cookie from an answer that no request here was waiting for
- *  (read-ahead.mts). */
-export const applyRotation = async (env) => { for (const rotate of rotaters)
-    await rotate(env); };
+/** Take in a renewed cookie from a read that no request here was waiting for, made with the
+ *  cookie `id` (read-ahead.mts). */
+export const applyRotation = async (env, id) => { if (sameLogin(id))
+    for (const rotate of rotaters)
+        await rotate(env, true); };
 export function cookieSessionAuth({ gateway, channelName = "tierless-session-auth", fetchImpl, hello, awaitClaims = false }) {
     const f = fetchImpl ?? ((...a) => fetch(...a));
     const base = gateway.replace(/\/$/, "");
     let blob = null;
+    const use = (next, renewed) => { blob = next; if (!renewed)
+        login.clear(); login.add(cookieId(next)); };
     // preboot join buffer: GET path -> the envelope the gateway pre-fetched at upgrade. A
     // crossing whose path is here returns it instead of round-tripping. Consumed once (a
     // re-fetch then goes to the network, fresh) — boot GETs are read-once.
@@ -25,7 +35,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
         try {
             const r = await f(base + "/__tierless/reseal", { credentials: "include" });
             if (r.ok)
-                blob = (await r.json()).blob;
+                use((await r.json()).blob, false);
         }
         catch { /* gateway unreachable: crossings go without auth and surface the app's own errors */ }
     };
@@ -39,7 +49,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
     // the pre-hello behavior, unchanged. No hello configured = HTTP reseal.
     let ready = hello
         ? hello.then((h) => { seedPreboot(h?.preboot); if (h?.blob)
-            blob = h.blob;
+            use(h.blob, false);
         else if (h?.sealed === undefined)
             return reseal(); }, () => reseal())
         : reseal();
@@ -60,11 +70,11 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
         const [path, data, opts] = (req.args ?? []);
         return { ...req, args: [path, data, { ...(opts ?? {}), headers: { ...(opts?.headers ?? {}), [SESSION_AUTH_HEADER]: blob } }] };
     };
-    const rotateFrom = (env) => {
+    const rotateFrom = (env, renewed) => {
         const auth = env?.[AUTH_FIELD];
         if (!auth)
             return;
-        blob = auth.blob;
+        use(auth.blob, renewed);
         delete env[AUTH_FIELD];
         const done = claimThenBroadcast(auth.claim);
         if (awaitClaims)
@@ -72,6 +82,11 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
         void done;
     };
     rotaters.add(rotateFrom);
+    const cross = async (inner, req) => {
+        const id = cookieId(blob), env = await inner(attach(req));
+        await rotateFrom(env, req.name === "api.get" && sameLogin(id));
+        return env;
+    };
     return {
         wrap: (inner) => async (req) => {
             await ready;
@@ -86,14 +101,11 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
                     return env;
                 }
             }
-            let env = await inner(attach(req));
-            await rotateFrom(env);
+            const env = await cross(inner, rr);
             if (env?.status === 401) {
                 await reseal();
-                if (blob) {
-                    env = await inner(attach(req));
-                    await rotateFrom(env);
-                }
+                if (blob)
+                    return cross(inner, rr);
             }
             return env;
         },

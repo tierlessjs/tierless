@@ -19,6 +19,7 @@ import { methodMigrate, profileCovers, httpTraceSink, type Profile, type TraceSi
 import { makePeer, wsPort, onEvent, pushExecLog } from "./transport.mjs";
 import { WS_PATH } from "./ws-path.mjs";
 import { TIERLESS_BUILD } from "./build-stamp.mjs";
+import { pastSession } from "./news.mjs";
 import { earlyAnswers } from "./read-ahead.mjs";
 import { httpResources, httpPins, crossHttpRequest } from "./adapt.mjs";
 import type { Bundle, Exec, Host } from "./types.mjs";
@@ -389,7 +390,7 @@ export function bindMethods(bundle: Bundle & { __bindTierlessMethods?: (fn: (pro
       exec: (req, frame) => {
         const own = httpOf(frame);
         if (!own) throw new Error("tierless: no instance http to serve a pinned request");
-        return httpResources(own)(req as never);
+        return pastSession(String(req.name).slice(5), Promise.resolve(httpResources(own)(req as never)));
       },
       // §6 at the park: an explicit opt wins; otherwise the app-wide profile rule
       // (loaded by connect({ profileUrl }) on comparison runs; null = cold = fetch arm)

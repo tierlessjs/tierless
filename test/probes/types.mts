@@ -144,7 +144,9 @@ void makeCoherentHost(hTier, hChannel, { cache: lru });                   // per
 const coh: Coherence = makeCoherence("server");                           // the live-path §5 coherence (excision + deref/write-back over the socket)
 void coh.encodeOpts("sid-1"); void coh.owns("@writeback"); void coh.stats.wholeWrites; void coh.release("sid-1"); void usesHeap(bundle);
 const seen: RequestRecord[] = [];
-const learned: ReadRules = learnReads(seen, { loads: 5 });                // a test run's records -> which reads follow which
+const learned: ReadRules = learnReads(seen);                              // a test run's records -> which reads follow which
+// @ts-expect-error — nothing to configure
+learnReads(seen, { loads: 1 });
 void recordRequests(() => 1, (r) => { seen.push(r); }); readAhead(() => 1, learned, rpcPeer, (path, waited) => { path.trim(); waited?.toFixed(); }).changed();
 `);
 const ok = tsc([join("test", ".types-fixture", "ok.ts")]);

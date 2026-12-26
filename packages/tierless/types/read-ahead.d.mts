@@ -16,8 +16,8 @@ export interface RequestRecord {
     prompted?: true;
     hdr: number;
     ok: boolean;
-    /** The answer's size in characters, if it carried an ETag. */
-    etag?: number;
+    /** Its answer is not worth sending early. */
+    large?: true;
     /** Parts of its address that earlier answers held: part -> [request n, place][]. */
     from?: Record<string, [number, string][]>;
     /** The places in its answer that hold a value. */
@@ -36,21 +36,17 @@ export interface ReadRules {
     waits: Record<string, string[]>;
 }
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
- *  at least `share` of the requests of that kind, seen on `loads` page loads or more. The
- *  search ends where the user acts or news comes in: a read after that has a reason of its
- *  own. It goes on past a write unless the read is one that waits for it. */
-export declare function learnReads(records: RequestRecord[], { share, loads }?: {
-    share?: number;
-    loads?: number;
-}): ReadRules;
+ *  SHARE of the requests of that kind, seen on LOADS page loads or more. The search ends
+ *  where the user acts or news comes in: a read after that has a reason of its own. It goes
+ *  on past a write unless the read is one that waits for it. */
+export declare function learnReads(records: RequestRecord[]): ReadRules;
 /** Serve one page load by the rules. Once a request of the page has its answer, the reads
- *  that follow it are made here, and once those have theirs, the reads that follow them. The
- *  backend sees the reads in the order it would have seen them from the page: each is held
- *  until the answers are in that the page always had when it asked for it.
+ *  that follow it are made here, and once those have theirs, the reads that follow them. Each
+ *  is held while a request is under way that the page always had answered when it asked for it.
  *
  *  The page gets three messages. "ahead": these reads are being made; it goes out before the
- *  answers that would make the page ask for them. "early": the answer to one, or null if it
- *  failed. "late": something was written, so nothing announced before may answer a new
+ *  answers that would make the page ask for them. "early": the answer to one, or null if
+ *  there is none. "late": something was written, so nothing announced before may answer a new
  *  request.
  *
  *  `changed` tells about a write that `exec` did not see. `done` hears how each early answer
@@ -63,11 +59,9 @@ type Reply = {
     obj: any;
     bin: Uint8Array | null;
 };
-/** The page wrote something without its session (adapt-auto's direct fetch). */
-export declare const wroteElsewhere: () => void;
 /** The page's side of one session, once the gateway's hello says it records or reads ahead.
  *  `ask` is called for each request: `from` is what the gateway wants to know about it,
- *  `answer` the early answer, if there is one; null means it failed and the page asks. */
+ *  `answer` the early answer, if there is one; null means the page asks. */
 export declare function earlyAnswers(peer: Peer, socket: {
     addEventListener(type: "close", cb: () => void): void;
 }): {

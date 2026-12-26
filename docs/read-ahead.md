@@ -21,40 +21,53 @@ Run the tests on the gateway's machine: the learner needs to see which answers a
 before it asked. Learn again when the app's requests change. An outdated rule costs an
 unused read, not a wrong answer.
 
+`requests.jsonl` holds full addresses and values from answers, so record with test data
+only. `rules.json` is plain JSON. Look at it to see what the gateway will ask for.
+
 ## What it learns
 
 - **What follows what.** After this kind of request, on this kind of page, the page makes
   these reads. A rule needs 3 page loads and has to hold 8 times out of 10.
 - **Where the ids come from**: the page's address, the request before, or its answer. An id
   that can't be traced to one of these is your test data's own and makes no rule.
-- **What waits for what.** The backend sees the reads in the order the page would have made
-  them. A read is not made before the answers the page always had when it asked for it.
+- **What waits for what.** While a read is under way that the page always waited for, the
+  gateway holds back the ones that came after it.
 
 Nothing is learned across a user's action or a message from the server: what comes after
-has a reason of its own.
-
-`rules.json` is plain JSON. Look at it to see what the gateway will ask for.
+has a reason of its own. Large answers (over 1 MB, or over 50 kB with an `ETag`) are left to
+the browser.
 
 ## When the page asks for itself
 
-An early answer is used once, for exactly the same address and headers, within 2 seconds.
-It is dropped as soon as something could have made a difference:
+An early answer is used once, for exactly the same address and headers and the same login,
+within 2 seconds. It is dropped as soon as something could have made a difference:
 
-- the page writes something, or code that ran at the gateway may have
+- a write has been answered, or code that ran at the gateway may have written
 - the user clicks, types or changes a field
-- the app reads a message from a WebSocket, an EventSource or a BroadcastChannel
+- a message arrives on a WebSocket, an EventSource or a BroadcastChannel
 
 The page then asks as if there were no read-ahead. It also asks for itself if it is faster:
-a read that hasn't started yet holds nobody up.
+a read that hasn't started yet holds nobody up. If a page didn't ask for a read that was
+made for it, the gateway doesn't make that one again until the page does.
 
 ## Know before you use it
 
-- An answer can be up to 2 seconds older than the one the page would have got. News that
-  reaches the page another way, through a worker or a streaming fetch, doesn't drop it.
+- An answer can be up to 2 seconds older than the one the page would have got, plus the time
+  it spends in line on a slow connection.
+- Some things don't drop it: a write that the page doesn't wait for, one sent by code that
+  Tierless doesn't adapt (`sendBeacon`, an `XMLHttpRequest` of your own), and news that
+  arrives through a worker or a streaming fetch.
 - The gateway makes some reads that no page asks for in the end. A GET that changes
   something must not be one your tests make.
+- The gateway gets the page's address with each request, without what is behind a `#` unless
+  that is a route (`#/`).
 - The first read of a page and the first one after a user's action still cost their round
   trip.
+- Only GETs are read ahead. An app that reads with POST, as most GraphQL clients do, gains
+  nothing.
+- An app that sends a header of its own with a new value on every request gains nothing.
+  CSRF tokens and the usual trace and request ids are fine.
 - Ids are recognised by their looks: digits, a UUID, or 10 or more letters and digits. A
   name in an address (`/repos/acme/site`) counts as a fixed word, so its chains are only
-  learned for the names your tests use.
+  learned for the names your tests use. A short number in a query that can't be traced
+  (`?group=7`) stays in the rule as it is.

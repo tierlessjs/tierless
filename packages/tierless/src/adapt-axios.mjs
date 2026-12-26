@@ -1,3 +1,22 @@
+// The tierless axios adapter — the I/O-bottom cut for axios apps (docs/corpus.md).
+//
+// Axios's lowest layer is a pluggable slot: `adapter(config) -> Promise<AxiosResponse>`
+// (the stock ones are XHR in browsers, node:http in Node). This adapter fulfills that
+// contract by issuing a tierless RESOURCE REQUEST instead of performing host I/O. The
+// app's code — services, interceptors, models — is untouched and axios's upper layers
+// run as always; only the mechanism under them changes. A resource request is
+// serializable (a legal continuation cut point), authority-carrying (the app's own
+// interceptor attached Authorization before we see the config), and priceable (§6).
+//
+// Who executes the request depends on where the calling code is: browser code gets a
+// direct-fetch exec (stock behavior, byte for byte); a migrated continuation's requests
+// execute against the gateway's localhost exec. This module knows nothing about routes
+// or pages — it is mechanism only.
+//
+// Browser-pinned configs — progress callbacks, blob/stream responses — are intrinsic
+// browser behavior, not transportable I/O: they fall through to `fallback` (axios's own
+// default adapter), and placement must not migrate across them.
+import { pastSession } from "./news.mjs";
 // AUTH CONTRACT: this adapter is for HEADER-authenticated APIs (bearer/API-key tokens the
 // interceptor chain attaches — both measured ports). Browsers also send same-origin
 // cookies implicitly, and a crossing cannot carry the cookie jar: an app whose SAME-ORIGIN
@@ -90,7 +109,7 @@ export function axiosAdapter({ exec, fallback, crossCredentialed, crossTimeouts 
         if (pinned(config, { crossCredentialed, crossTimeouts })) {
             if (!fallback)
                 throw new Error("tierless axios adapter: browser-pinned config (progress/blob) needs a fallback adapter");
-            return fallback(config);
+            return pastSession(config.method, fallback(config));
         }
         const method = (config.method || "get").toLowerCase();
         // Full URL from baseURL + url, exactly as axios would combine them; params appended
@@ -112,7 +131,7 @@ export function axiosAdapter({ exec, fallback, crossCredentialed, crossTimeouts 
         if (joined.origin !== baseOrigin) {
             if (!fallback)
                 throw new Error("tierless axios adapter: cross-origin request needs a fallback adapter: " + joined.origin);
-            return fallback(config);
+            return pastSession(config.method, fallback(config));
         }
         let path = joined.pathname + joined.search;
         if (config.params) {
