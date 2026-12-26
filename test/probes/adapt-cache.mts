@@ -155,6 +155,9 @@ check("…and the dead index entry stops attaching validators", again.status ===
   hits = 0;
   const [a, b] = await Promise.all([get("u=1"), get("u=1")]);
   check("two concurrent identical GETs cost the backend ONE request", hits === 1, String(hits));
+  const asText = exec({ op: "res", tier: "server", name: "api.get", args: ["/big", undefined, { headers: { cookie: "u=1" } }], raw: true } as never), parsed = await get("u=1");
+  check("…but one that wants the answer as text is not joined by one that wants it parsed", parsed.body.who === "u=1", parsed.body);
+  await asText;
   check("…and both callers get the right data", a.body.who === "u=1" && b.body.who === "u=1");
   check("…as separate envelopes, so per-session mutation stays private", a !== b);
 

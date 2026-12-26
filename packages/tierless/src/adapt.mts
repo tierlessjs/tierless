@@ -268,7 +268,7 @@ export function coalesceGets(inner: Exec, paths: Iterable<string>): Exec {
       const k = Object.keys(h).find((x) => x.toLowerCase() === n);
       return k ? h[k] : "";
     }).join("\u0000");
-    const key = String(path) + "\u0000" + cred;
+    const key = String(path) + "\u0000" + cred + "\u0000" + !!r.raw;   // raw: the answer as text
     const pending = inflight.get(key);
     if (pending) return { ...(await pending as object) };              // joiner: own copy of the shared result
     const p = Promise.resolve(inner(req));
