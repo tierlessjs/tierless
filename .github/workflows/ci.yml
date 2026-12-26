@@ -16,7 +16,7 @@ concurrency:
 jobs:
   test:
     name: test (node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04          # the newest Ubuntu the pinned Playwright (1.59.1) supports
     strategy:
       fail-fast: false
       matrix:
