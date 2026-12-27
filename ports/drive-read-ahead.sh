@@ -26,8 +26,8 @@ case $app in
 esac
 # Ctrl-C ends the running suite, too: timeout keeps it out of the terminal's reach
 trap 'kill $!; exit 130' INT
-# 4: not a clean run of this arm (suite.mts); 124: it hung
-broken() { [ "$1" = 4 ] || [ "$1" = 124 ] && echo "!! exit $1 ($2)"; }
+# 4: not a clean run of this arm (suite.mts); 124: it hung; no counts at the end: it never ran
+broken() { [ "$1" = 4 ] || [ "$1" = 124 ] || ! grep -qE "[0-9]+ (passed|failed)" "$2" && echo "!! exit $1 ($2)"; }
 if [ ! -s "$OUT/rules.json" ]; then
   requests=$PWD/ports/work/$app/requests.jsonl
   echo "== recording the other spec files ($(date -u +%H:%M))"

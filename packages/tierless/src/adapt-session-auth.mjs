@@ -20,7 +20,7 @@ export function cookieSessionAuth({ gateway, channelName = "tierless-session-aut
     const f = fetchImpl ?? ((...a) => fetch(...a));
     const base = gateway.replace(/\/$/, "");
     let blob = null;
-    const use = (next, renewed) => { if (!renewed || !blob || login.size > 1000)
+    const use = (next, renewed) => { if (!renewed || !blob || login.size > 100)
         login.clear(); blob = next; login.add(cookieId(next)); };
     // preboot join buffer: GET path -> the envelope the gateway pre-fetched at upgrade. A
     // crossing whose path is here returns it instead of round-tripping. Consumed once (a

@@ -65,6 +65,14 @@ check("a gateway that neither records nor reads ahead is told nothing of the pag
 exec = await connect({ record: () => {} });
 await exec(get("/api/me"));
 check("one that records is", seen.at(-1)!.page === "/app/" && Object.hasOwn(WebSocket.prototype, "addEventListener"), seen);
+{
+  const { document } = globalThis, { length } = seen;
+  delete (globalThis as { document?: unknown }).document;
+  const worker = openSession({ url: await gatewayFor({ readAhead }) });
+  await worker.hello; await worker.exec(get("/api/me"));
+  check("a session without a page is left alone, too", seen.length === length + 1 && seen.at(-1)!.page === undefined, seen);
+  worker.close(); globalThis.document = document;
+}
 exec = await connect();
 const ask = async (name: string, path: string): Promise<{ notes: number }> => { const { body } = await exec(get(path, name)) as { body: { text?: string; notes: number } }; return body.text ? JSON.parse(body.text) as { notes: number } : body; };
 /** Is the list, asked for after this, from before it? */

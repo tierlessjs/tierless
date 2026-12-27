@@ -30,8 +30,8 @@ export interface ReadRules {
     data: Record<string, string[]>;
     /** What to read after each kind of request on each kind of page. Without the page: on all others. */
     after: Record<string, string[]>;
-    /** For each kind of read, the kinds of requests that come before it: when a page asked for
-     *  both, one of these had its answer by then, SHARE of the times or more. */
+    /** For each kind of read, the other kinds of requests that come before it: when a page asked
+     *  for both, one of these had its answer by then, SHARE of the times or more. */
     waits: Record<string, string[]>;
 }
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
