@@ -251,11 +251,11 @@ export function coalesceGets(inner, paths) {
         if (r.alone || !allow.has(String(path).split("?")[0]))
             return inner(req); // not a verified endpoint: never joined
         const h = opts?.headers ?? {};
-        const cred = CRED_HEADERS.map((n) => {
+        const own = [...CRED_HEADERS, "if-none-match"].map((n) => {
             const k = Object.keys(h).find((x) => x.toLowerCase() === n);
             return k ? h[k] : "";
         }).join("\u0000");
-        const key = String(path) + "\u0000" + cred + "\u0000" + !!r.raw; // raw: the answer as text
+        const key = String(path) + "\u0000" + own + "\u0000" + !!r.raw; // raw: the answer as text
         const pending = inflight.get(key);
         if (pending)
             return { ...await pending }; // joiner: own copy of the shared result

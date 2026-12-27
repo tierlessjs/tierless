@@ -162,6 +162,10 @@ check("…and the dead index entry stops attaching validators", again.status ===
   check("…as separate envelopes, so per-session mutation stays private", a !== b);
 
   hits = 0;
+  await Promise.all([get("u=1", { "if-none-match": '"1"' }), get("u=1")]);
+  check("…nor does a page without a copy join one that has its copy checked, and may get a 304", hits === 2, String(hits));
+
+  hits = 0;
   const [x, y] = await Promise.all([get("u=1"), get("u=2")]);
   check("different credentials NEVER coalesce", hits === 2 && x.body.who === "u=1" && y.body.who === "u=2", String(hits));
 

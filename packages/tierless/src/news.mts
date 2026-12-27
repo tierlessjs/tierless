@@ -26,16 +26,18 @@ export function watch(): void {
   addEventListener("storage", (e) => { if (e.key !== INDEX_KEY) news(); });
 
   // a listener of ours before the first one of the app. Session frames are no news, on whichever socket
-  const { WebSocket, EventSource, BroadcastChannel, ServiceWorkerContainer } = globalThis, classes = [WebSocket, EventSource, BroadcastChannel, ServiceWorkerContainer].filter((C) => C as unknown);
+  const names = ["WebSocket", "EventSource", "BroadcastChannel", "ServiceWorkerContainer"], classes = globalThis as unknown as Record<string, { prototype?: EventTarget } | undefined>;
   const heard = (e: Event): void => { if (!isFrame((e as MessageEvent).data)) news(); };
-  for (const proto of classes.map((C) => C.prototype as EventTarget)) {
-    const { addEventListener: add } = proto;                       // a polyfill has its own
+  for (const name of names) {
+    const proto = classes[name]?.prototype, add = proto?.addEventListener;     // a polyfill has its own
+    if (!proto || !add) continue;
     const first = (target: EventTarget, type: string): void => { if (!/^(open|close|error)$/.test(type)) add.call(target, type, heard); };
     proto.addEventListener = function (type: string, ...rest: [any, any?]) { first(this, type); add.call(this, type, ...rest); };
     const on = Object.getOwnPropertyDescriptor(proto, "onmessage");  // a subclass that the app put in its place has none: see below
-    if (on) Object.defineProperty(proto, "onmessage", { ...on, set(this: EventTarget, f: unknown) { first(this, "message"); on.set!.call(this, f); } });
+    if (on?.set) Object.defineProperty(proto, "onmessage", { ...on, set(this: EventTarget, f: unknown) { first(this, "message"); on.set!.call(this, f); } });
   }
-  // and for listeners we could not see being added: when they read the message
+  // and for listeners we could not see being added: when they read the message. By name, since
+  // the app may have put something else in the place of the class
   const { get, ...rest } = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data")!;
-  Object.defineProperty(MessageEvent.prototype, "data", { ...rest, get(this: MessageEvent) { const data = get!.call(this) as unknown; if (classes.some((C) => this.target instanceof C) && !isFrame(data)) news(); return data; } });
+  Object.defineProperty(MessageEvent.prototype, "data", { ...rest, get(this: MessageEvent) { const data = get!.call(this) as unknown; if (names.includes(Object.prototype.toString.call(this.target).slice(8, -1)) && !isFrame(data)) news(); return data; } });
 }

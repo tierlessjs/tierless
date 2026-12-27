@@ -50,7 +50,7 @@ export type ReadAhead = (exec: Exec, peer: Peer, done?: (path: string, waited: n
 };
 /** Serve pages by the rules. Once a request of a page has its answer, the reads that follow
  *  it are made here, and once those have theirs, the reads that follow them. Each is held
- *  while a request is under way that it waits for.
+ *  while a request is under way that it waits for, for EARLY_MS at most.
  *
  *  An answer can put reads out of date that began before it: all of them if it is to a write
  *  or to something the page had asked before, since then it looks for a change; else those

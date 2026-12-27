@@ -264,11 +264,11 @@ export function coalesceGets(inner: Exec, paths: Iterable<string>): Exec {
     const [path, , opts] = (r.args ?? []) as [unknown, unknown, { headers?: Record<string, string> }?];
     if (r.alone || !allow.has(String(path).split("?")[0])) return inner(req);     // not a verified endpoint: never joined
     const h = opts?.headers ?? {};
-    const cred = CRED_HEADERS.map((n) => {
+    const own = [...CRED_HEADERS, "if-none-match"].map((n) => {      // a 304 is no answer for a page without that copy
       const k = Object.keys(h).find((x) => x.toLowerCase() === n);
       return k ? h[k] : "";
     }).join("\u0000");
-    const key = String(path) + "\u0000" + cred + "\u0000" + !!r.raw;   // raw: the answer as text
+    const key = String(path) + "\u0000" + own + "\u0000" + !!r.raw;   // raw: the answer as text
     const pending = inflight.get(key);
     if (pending) return { ...(await pending as object) };              // joiner: own copy of the shared result
     const p = Promise.resolve(inner(req));

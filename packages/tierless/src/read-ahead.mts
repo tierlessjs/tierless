@@ -362,7 +362,7 @@ export type ReadAhead = (exec: Exec, peer: Peer, done?: (path: string, waited: n
 
 /** Serve pages by the rules. Once a request of a page has its answer, the reads that follow
  *  it are made here, and once those have theirs, the reads that follow them. Each is held
- *  while a request is under way that it waits for.
+ *  while a request is under way that it waits for, for EARLY_MS at most.
  *
  *  An answer can put reads out of date that began before it: all of them if it is to a write
  *  or to something the page had asked before, since then it looks for a change; else those
@@ -373,11 +373,11 @@ export type ReadAhead = (exec: Exec, peer: Peer, done?: (path: string, waited: n
  *  gateway knew of. "early": its answer, or null if there is none, and the reads this answer
  *  puts out of date. "late": these reads are out of date. */
 export function readAhead(rules: ReadRules): ReadAhead {
-  /** `n`: its place in the order of events. `change`: a write, or a read the page had an
+  /** `n`: its place in the order of events. `at`: when it began. `change`: a write, or a read the page had an
    *  answer to before. `above`: the kinds of early reads that led to it. `leads`: where it
    *  leads, as far as that can be told without its answer. */
-  interface Request { n: number; path: string; kind: string; change: boolean; page: string; tier: string; above: string[]; leads?: Set<string> }
-  /** `by`: the kind of the request it follows, `get`: with this address. `behind`: a request it waits for. */
+  interface Request { n: number; at: number; path: string; kind: string; change: boolean; page: string; tier: string; above: string[]; leads?: Set<string> }
+  /** `by`: the kind of the request it follows, `get`: with this address. `behind`: the request it is held for. */
   interface Read extends Request { by: string; get: string; rule: string; behind?: Request }
   const { kind: kindOf, on } = namer(rules.data);
   const ruleAfter = (kind: string, page: string): string => { const here = kind + on(page); return here in rules.after ? here : kind; };
@@ -406,6 +406,8 @@ export function readAhead(rules: ReadRules): ReadAhead {
     const send = (msg: object, bin?: Uint8Array): Promise<{ waited?: number } | undefined> => peer.request(msg, bin).then((r) => r.obj as object, () => undefined);
     /** Does `r` wait for `x`? Of the kind that it follows, only for one that may lead to the same address: rows of a list each read their own. */
     const waitsFor = (r: Read, x: Request): boolean => !rules.beside[r.kind]?.includes(x.kind) && (x.kind !== r.by || needsAnswer(r.get) || (x.leads ??= new Set(next(x).map((y) => y.path))).has(r.path));
+    /** Worth holding a read for. One that takes longer may be a long poll, or an export. */
+    const isNew = (x?: Request): boolean => !!x && busy.has(x) && Date.now() - x.at < EARLY_MS;
     const outdated = (x: Request): Read[] => [...out].filter((r) => x.change || r.path === x.path || waitsFor(r, x));
     const drop = (old: Read[]): void => { if (!old.length) return; for (const r of old) out.delete(r); void send({ type: "late", old: old.map((r) => r.n) }); };
     const changed = (): void => { drop([...out]); };
@@ -424,12 +426,12 @@ export function readAhead(rules: ReadRules): ReadAhead {
         if (held.length + making >= MOST || large.has(path) || had.get(path)! > x.n || [...held, ...busy, ...out].some((r) => r.path === path)) continue;
         const kind = kindOf("api.get", path);
         if (x.above.includes(kind) || wasted.get(kind)! >= ENOUGH || rests(rule)) continue;
-        held.push({ n: ++last, path, kind, change: had.has(path), page: x.page, tier: x.tier, above: [...x.above, kind], by: x.kind, get, rule });
+        held.push({ n: ++last, at: 0, path, kind, change: had.has(path), page: x.page, tier: x.tier, above: [...x.above, kind], by: x.kind, get, rule });
       }
       held = held.filter((r) => {
-        if (!busy.has(r.behind!)) r.behind = [...busy].find((x) => waitsFor(r, x));
+        if (!isNew(r.behind)) r.behind = [...busy].find((x) => isNew(x) && waitsFor(r, x));
         if (r.behind) return true;
-        busy.add(r); out.add(r); making++;
+        r.at = Date.now(); busy.add(r); out.add(r); making++;
         void send({ type: "ahead", n: r.n, path: r.path, hdr: headerHash(headers!), who: cookieId(cookie), news });
         void make(r);
         return false;
@@ -466,7 +468,7 @@ export function readAhead(rules: ReadRules): ReadAhead {
         if (had.size > 1000) had.clear();
         wasted.delete(kind);
       }
-      const r: Request = { n: ++last, path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [] };
+      const r: Request = { n: ++last, at: Date.now(), path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [] };
       busy.add(r);
       let env: Envelope | null = null;
       try {

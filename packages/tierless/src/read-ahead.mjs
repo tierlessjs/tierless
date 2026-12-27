@@ -366,7 +366,7 @@ function commonAddress(kind, followers, copied) {
 }
 /** Serve pages by the rules. Once a request of a page has its answer, the reads that follow
  *  it are made here, and once those have theirs, the reads that follow them. Each is held
- *  while a request is under way that it waits for.
+ *  while a request is under way that it waits for, for EARLY_MS at most.
  *
  *  An answer can put reads out of date that began before it: all of them if it is to a write
  *  or to something the page had asked before, since then it looks for a change; else those
@@ -404,6 +404,8 @@ export function readAhead(rules) {
         const send = (msg, bin) => peer.request(msg, bin).then((r) => r.obj, () => undefined);
         /** Does `r` wait for `x`? Of the kind that it follows, only for one that may lead to the same address: rows of a list each read their own. */
         const waitsFor = (r, x) => !rules.beside[r.kind]?.includes(x.kind) && (x.kind !== r.by || needsAnswer(r.get) || (x.leads ??= new Set(next(x).map((y) => y.path))).has(r.path));
+        /** Worth holding a read for. One that takes longer may be a long poll, or an export. */
+        const isNew = (x) => !!x && busy.has(x) && Date.now() - x.at < EARLY_MS;
         const outdated = (x) => [...out].filter((r) => x.change || r.path === x.path || waitsFor(r, x));
         const drop = (old) => { if (!old.length)
             return; for (const r of old)
@@ -428,13 +430,14 @@ export function readAhead(rules) {
                 const kind = kindOf("api.get", path);
                 if (x.above.includes(kind) || wasted.get(kind) >= ENOUGH || rests(rule))
                     continue;
-                held.push({ n: ++last, path, kind, change: had.has(path), page: x.page, tier: x.tier, above: [...x.above, kind], by: x.kind, get, rule });
+                held.push({ n: ++last, at: 0, path, kind, change: had.has(path), page: x.page, tier: x.tier, above: [...x.above, kind], by: x.kind, get, rule });
             }
             held = held.filter((r) => {
-                if (!busy.has(r.behind))
-                    r.behind = [...busy].find((x) => waitsFor(r, x));
+                if (!isNew(r.behind))
+                    r.behind = [...busy].find((x) => isNew(x) && waitsFor(r, x));
                 if (r.behind)
                     return true;
+                r.at = Date.now();
                 busy.add(r);
                 out.add(r);
                 making++;
@@ -494,7 +497,7 @@ export function readAhead(rules) {
                         had.clear();
                     wasted.delete(kind);
                 }
-                const r = { n: ++last, path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [] };
+                const r = { n: ++last, at: Date.now(), path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [] };
                 busy.add(r);
                 let env = null;
                 try {

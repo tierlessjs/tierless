@@ -24,7 +24,8 @@ const onUser = new Map<string, (e: object) => void>();
 g.addEventListener = (ev: string, cb: (e: object) => void) => { onUser.set(ev, cb); };
 /** What an app puts in the place of EventSource to send a header with it. */
 class Polyfill { heard: ((e: object) => void)[] = []; addEventListener(_: string, cb: (e: object) => void): void { this.heard.push(cb); } }
-(g as { EventSource?: unknown }).EventSource = Polyfill;
+Object.assign(Polyfill.prototype, { onmessage: null });
+Object.assign(g, { EventSource: Polyfill, ServiceWorkerContainer: () => {} });   // and an odd one, without a prototype
 const crashed: unknown[] = [];
 process.on("unhandledRejection", (e) => { crashed.push(e); });
 const goTo = (address: string): void => { const u = new URL(address, "http://app"); g.location = { pathname: u.pathname, search: u.search, hash: u.hash }; };
@@ -333,6 +334,16 @@ const gate = (): { open(): void; passed: Promise<unknown> } => { let open!: () =
   check("an answer that the tests never saw next to a read puts it out of date", eq(by.after["get /api/me"], ["/api/menu", "/api/orders"]) && (await p.get("/api/orders")).body.who === "bob", [by, p.saw]);
 }
 {
+  // the page has a long poll under way all the time. The tests never saw it next to these reads
+  const poll = gate(), p = open(async (path) => { if (path === "/poll") await poll.passed; return { status: 200, body: { n: path } }; }, { by: { data: {}, after: { "get /me": ["/menu"] }, beside: { "get /menu": [] } } });
+  const polled = p.get("/poll"); await wait(5); await p.get("/me"); await wait(5);
+  check("a read is held for a request that may change it", !p.saw.includes("get /menu"), p.saw);
+  await wait(EARLY_MS); await p.get("/me"); await wait(5);
+  check("not for one that is under way for a second already", p.saw.includes("get /menu"), p.saw);
+  poll.open(); await polled; await p.get("/menu");
+  check("whose answer still puts it out of date", p.asked.at(-1) === "get /menu", p.asked);
+}
+{
   // the tests had only jobs with an id
   const slow = gate(), by: ReadRules = { data: { "/jobs/": ["latest"] }, after: { "get /me": ["/jobs/{answer job}"] }, beside: { "get /jobs/*": ["get /slow", "get /jobs/*"] } };
   const saw = async (job: string): Promise<boolean> => { const p = open(async (path) => { if (path === "/slow") await slow.passed; return { status: 200, body: { job } }; }, { by }); void p.get("/slow"); await wait(2); await p.get("/me"); await wait(5); return p.saw.includes("get /jobs/" + job); };
@@ -565,6 +576,7 @@ goTo(`/app/#/${id(8)}/projects`);
   check("not after a socket opens or closes", !await again(() => { for (const ev of ["open", "close", "error"]) { socket.addEventListener(ev, () => {}); socket.dispatchEvent(new Event(ev)); } }));
   const hears = (listen: (c: BroadcastChannel, heard: () => void) => void) => async (): Promise<void> => { const [a, b] = [new BroadcastChannel("x"), new BroadcastChannel("x")]; await new Promise<void>((r) => { listen(a, r); b.postMessage(1); }); a.close(); b.close(); };
   check("after one whose listener does not look at it", await again(hears((c, heard) => { c.onmessage = () => { heard(); }; })) && await again(hears((c, heard) => { c.addEventListener("message", () => { heard(); }); })));
+  check("also if a tool has put a wrapper in the place of the class, so that sockets are not of it", await again(() => { void (Object.defineProperty(new MessageEvent("message", { data: "x" }), "target", { value: { [Symbol.toStringTag]: "WebSocket" } }) as MessageEvent).data; }));
   const stand = new Polyfill(), said: object[] = []; stand.addEventListener("message", (e) => { said.push(e); });
   check("after one to a class that the app put in the browser's place, which works as before", await again(() => { for (const cb of stand.heard) cb({ data: "x" }); }) && said.length === 1, said);
   const never: Exec = () => { throw new Error("crossed"); }, xhr = axiosAdapter({ exec: never, fallback: async () => ({ status: 200 }) }), plainFetch = fetchAdapter({ exec: never, fetchImpl: async () => new Response("{}") });
