@@ -5,8 +5,8 @@
 // Run:  node test/probes/read-ahead-wiring.mts
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { spawn } from "node:child_process";
-import { writeFileSync, rmSync, mkdtempSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { writeFileSync, rmSync, mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { restResources } from "tierless/adapt";
@@ -79,6 +79,15 @@ for (const [what, text] of [["is empty", ""], ["is another file", '{"name":"app"
   const told = await gw.until(/\((\d+) live session/);
   check("a session that is closed is let go", told?.[1] === "1", gw.said().slice(-300));
   gw.stop();
+}
+{
+  writeFileSync(file, '{"data":{},"after":{},"waits":{}}');
+  for (const [flag, says] of [["--read-ahead", "reading ahead by"], ["--record", "recording to"]] as const) {
+    const gw = await gateway(flag, file); await gw.until(/-> .*\n/); gw.stop();
+    check(`the start says so with ${flag}`, gw.said().includes(`(${says} ${file})`), gw.said());
+  }
+  const learned = spawnSync(process.execPath, ["packages/tierless/bin/tierless.mjs", "learn", file, join(dir, "none.json")], { encoding: "utf8" });
+  check("a record without a request teaches nothing, and says so", learned.status !== 0 && learned.stderr.includes(`${file} holds no requests`) && !existsSync(join(dir, "none.json")), learned);
 }
 rmSync(dir, { recursive: true, force: true });
 

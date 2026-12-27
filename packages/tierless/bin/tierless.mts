@@ -465,12 +465,13 @@ if (cmd === "build") {
     },
   });
   // print the BOUND port (--port 0 lets a harness pick a free one and parse it back)
-  server.listen(port, host, () => console.log(`tierless gateway ${host}:${(server.address() as { port: number }).port} -> ${backend}${authority ? " (cookie authority)" : ""}${wire ? " (wire truth)" : ""}`));
+  server.listen(port, host, () => console.log(`tierless gateway ${host}:${(server.address() as { port: number }).port} -> ${backend}${authority ? " (cookie authority)" : ""}${wire ? " (wire truth)" : ""}${recordTo ? ` (recording to ${recordTo})` : ""}${rules ? ` (reading ahead by ${rulesFile})` : ""}`));
 } else if (cmd === "learn") {
   const [record, out] = rest;
   if (!record || !out) die(usage);
   const { learnReads } = await import("tierless/read-ahead");
   const records = readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as RequestRecord);
+  if (!records.length) die(`tierless learn: ${record} holds no requests. Did the tests' pages reach the gateway that wrote it, and are they built with this version of Tierless?`);
   const rules = learnReads(records);
   writeFileSync(out, JSON.stringify(rules, null, 1) + "\n");
   console.log(`${records.length} requests on ${new Set(records.map((r) => r.s)).size} page loads, ${records.filter((r) => r.prompted).length} after a user action or news: ${Object.values(rules.after).flat().length} reads to make after ${Object.keys(rules.after).length} kinds of request, written to ${out}`);

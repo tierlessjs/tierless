@@ -147,7 +147,7 @@ const seen: RequestRecord[] = [];
 const learned: ReadRules = learnReads(seen);                              // a test run's records -> which reads follow which
 // @ts-expect-error — nothing to configure
 learnReads(seen, { loads: 1 });
-void recordRequests(() => 1, (r) => { seen.push(r); }); readAhead(() => 1, learned, rpcPeer, (path, waited) => { path.trim(); waited?.toFixed(); }).changed();
+void recordRequests(() => 1, (r) => { seen.push(r); }); readAhead(learned)(() => 1, rpcPeer, (path, waited) => { path.trim(); waited?.toFixed(); }).changed();
 `);
 const ok = tsc([join("test", ".types-fixture", "ok.ts")]);
 check("a consumer exercising every main entry type-checks under --strict", ok.status === 0, (ok.stdout || "").split("\n").slice(0, 3).join(" | "));

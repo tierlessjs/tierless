@@ -476,7 +476,7 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
             const items = decodeArgs(bin, dopts);
             const results = await Promise.all(items.map(async ([name, rargs]) => {
                 try {
-                    return { ok: true, value: await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, page: payload.page, prompted: payload.prompted }) };
+                    return { ok: true, value: await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, page: payload.page, news: payload.news }) };
                 }
                 catch (e) {
                     const r = e?.response;
@@ -496,7 +496,7 @@ export function makeHost({ bundle, tier, exec, owns, meta = {}, trace, coherence
                 // frame's binary slot — the exec skips a parse and the encoder skips a
                 // stringify of the whole body (transport.mts RawJsonBody). Only here: the
                 // pump's own execHere makes continuation state and must get real values.
-                return execReply(await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, raw: true, page: payload.page, prompted: payload.prompted }));
+                return execReply(await exec({ op: "resource", tier: payload.tier || tier, name, args: rargs, raw: true, page: payload.page, news: payload.news }));
             }
             catch (e) {
                 const r = e?.response;

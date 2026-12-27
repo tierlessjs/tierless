@@ -91,7 +91,7 @@ async function serveSessionOn(peer, req, cfg) {
         }
     };
     const recorded = cfg.record ? recordRequests(timed, cfg.record) : timed;
-    const ahead = cfg.readAhead && readAheadBy(recorded, cfg.readAhead, peer, (p, waited) => { wireLogLine({ ph: "early", p, used: waited !== undefined, waited }); });
+    const ahead = cfg.readAhead?.(recorded, peer, (p, waited) => { wireLogLine({ ph: "early", p, used: waited !== undefined, waited }); });
     const exec = ahead ? ahead.exec : recorded;
     // fold a startup round trip into the handshake: fire the hello the instant the pipe is
     // up — ALWAYS, defaulting to "no cookie authority here" so the browser's auth wrapper
@@ -219,7 +219,7 @@ export function attachTierless(httpServer, { bundle, tier = "server", session, p
             return ps.values().next().value ?? false;
         },
     });
-    const resolveBundle = typeof bundle === "function" ? bundle : () => bundle;
+    const resolveBundle = typeof bundle === "function" ? bundle : () => bundle, ahead = readAhead && readAheadBy(readAhead);
     const onUpgrade = (req, socket, head) => {
         let pathname = "";
         try {
@@ -253,7 +253,7 @@ export function attachTierless(httpServer, { bundle, tier = "server", session, p
         if (wire && ws._socket)
             wire.track(ws._socket);
         try {
-            await serveSessionOn(makePeer(wireLogPort(wsPort(ws))), req, { resolveBundle, session, heap, tier, record, readAhead });
+            await serveSessionOn(makePeer(wireLogPort(wsPort(ws))), req, { resolveBundle, session, heap, tier, record, readAhead: ahead });
         }
         catch (e) {
             try {
@@ -279,7 +279,7 @@ export function attachTierless(httpServer, { bundle, tier = "server", session, p
 // its connection). Verify it actually rode H2, not a silent fallback: check the client's
 // `performance…nextHopProtocol === 'h2'` and/or log the stream type here.
 export function attachTierlessH2(h2server, { bundle, tier = "server", session, path: wsPath = WS_PATH, heap = true, maxConnections = DEFAULT_MAX_CONNECTIONS, record, readAhead }) {
-    const resolveBundle = typeof bundle === "function" ? bundle : () => bundle;
+    const resolveBundle = typeof bundle === "function" ? bundle : () => bundle, ahead = readAhead && readAheadBy(readAhead);
     const onStream = (stream, headers) => {
         if (!isWebSocketConnect(headers))
             return; // an ordinary H2 request — not our ws endpoint
@@ -310,7 +310,7 @@ export function attachTierlessH2(h2server, { bundle, tier = "server", session, p
             // session() reads req.headers.origin / .cookie and req.url — the H2 pseudo/normal
             // headers carry both (origin, cookie are normal lowercase headers; :path is the url).
             const req = { headers, url: path };
-            serveSessionOn(makePeer(h2Port(stream)), req, { resolveBundle, session, heap, tier, record, readAhead }).catch((e) => { if (process.env.TIERLESS_DEBUG)
+            serveSessionOn(makePeer(h2Port(stream)), req, { resolveBundle, session, heap, tier, record, readAhead: ahead }).catch((e) => { if (process.env.TIERLESS_DEBUG)
                 console.error("[attachTierlessH2] session error:", e); try {
                 stream.close();
             }

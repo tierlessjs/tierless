@@ -13,7 +13,8 @@ export interface AutoSessionOpts {
     /** Static force-browser patterns (merged with window.__tierlessForceBrowser). */
     forceBrowser?: (string | RegExp)[];
     /** "auto" (default): cookie-auth wrap engaged by the gateway's own hello declaration.
-     *  "none": bare session exec (authority rides in each request's own headers). */
+     *  "none": bare session exec (authority rides in each request's own headers). Requests
+     *  made before that hello then start no read-ahead. */
     auth?: "auto" | "none";
     /** Which origins CROSS the session socket. Default: the page origin only. An app
      *  whose own API is served from another origin (NocoDB's test rig: UI on :3000, API
