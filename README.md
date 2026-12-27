@@ -192,7 +192,7 @@ packages/
     src/          compiler (transform.cts), runtime/host/server/browser, wire + graph +
                   delta + content codecs, §5 heap, transport, the api reference monitor,
                   the Vite plugin, the react hook
-    bin/          the tierless CLI: build / explain / api / types
+    bin/          the tierless CLI: build / explain / api / types / gateway / learn
   create-tierless/  the npm package behind `npm create tierless` (scaffolder + template)
 test/
   run.mts         the regression runner (npm test)
