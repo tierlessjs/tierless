@@ -133,7 +133,7 @@ check("the id of what a write created, from its Location", eq(after("post /api/w
 check("a read made half of the time is no rule", !JSON.stringify(rules.after).includes("/api/news"));
 check("a read that waits for a write belongs to the write", eq(after("post /api/visits"), ["/api/new"]) && !JSON.stringify(after("get /api/settings")).includes("/api/new"), rules.after);
 check("nothing follows across a user's action, or a message the page received", !JSON.stringify([after("get /api/settings"), after("get /api/ws/*/me?full"), after("post /api/ws/*/notes")]).match(/projects|status/));
-check("what a read does not wait for: other requests that come later, and its own kind", eq(rules.beside["get /api/ws/*/me?full"].sort(), ["get /api/new", "get /api/news", "get /api/ws/*/me?full", "post /api/visits"]), rules.beside);
+check("a read does not wait for requests that come later", eq(rules.beside["get /api/ws/*/me?full"].sort(), ["get /api/new", "post /api/visits"]), rules.beside);
 {
   const of = (...n: number[]): RequestRecord[] => { const s = [...new Set(records.map((r) => r.s))]; return records.filter((r) => n.includes(s.indexOf(r.s))); };
   check("two page loads teach nothing, three do", eq(learnReads(of(0, 1)).after, {}) && !eq(learnReads(of(0, 1, 2)).after, {}));
@@ -344,6 +344,18 @@ const gate = (): { open(): void; passed: Promise<unknown> } => { let open!: () =
   check("whose answer still puts it out of date", p.asked.at(-1) === "get /menu", p.asked);
 }
 {
+  const by: ReadRules = { data: { "/rows/": [] }, after: { "get /me": ["/menu", "/rows/1", "/rows/2"] }, beside: { "get /menu": ["again get /slow"], "get /rows/*": [] } };
+  const slow = gate(), first = open(async (path) => { if (path === "/slow") await slow.passed; return { status: 200, body: { n: path } }; }, { by });
+  void first.get("/slow"); await wait(5); await first.get("/me"); await wait(5);
+  check("a read waits for the first look at something", !first.saw.includes("get /menu"), first.saw);
+  let looks = 0; const once = gate();
+  const p = open(async (path) => { if (path === "/slow" && looks++) await once.passed; return { status: 200, body: { n: path } }; }, { by });
+  await p.get("/slow"); void p.get("/slow"); await wait(5); await p.get("/me"); await wait(5);
+  check("but not for another look, if the tests say so", p.saw.includes("get /menu") && !p.saw.some((x) => x.includes("rows")), p.saw);
+  slow.open(); once.open(); await wait(10);
+  check("rows don't wait for each other, whatever the rules say", p.saw.indexOf("get /rows/2") === p.saw.indexOf("get /rows/1") + 1, p.saw);
+}
+{
   // the tests had only jobs with an id
   const slow = gate(), by: ReadRules = { data: { "/jobs/": ["latest"] }, after: { "get /me": ["/jobs/{answer job}"] }, beside: { "get /jobs/*": ["get /slow", "get /jobs/*"] } };
   const saw = async (job: string): Promise<boolean> => { const p = open(async (path) => { if (path === "/slow") await slow.passed; return { status: 200, body: { job } }; }, { by }); void p.get("/slow"); await wait(2); await p.get("/me"); await wait(5); return p.saw.includes("get /jobs/" + job); };
@@ -440,8 +452,8 @@ const gate = (): { open(): void; passed: Promise<unknown> } => { let open!: () =
   check("braces in an address are only braces", served.asked.length === 1, [json, served.asked]);
   const often = await teach(() => "/", async (p) => { await all(p, "/api/me", "/api/realm", "/api/who"); await wait(40); await p.get("/api/realm"); });
   check("a read made twice has the place of the first", eq(often["get /api/me"], ["/api/realm", "/api/who"]), often);
-  const timer = await teach(() => "/", async (p) => { await all(p, "/api/me", "/api/menu"); await wait(550); await p.get("/api/badge"); });
-  check("a read half a second later waits for something else", eq(timer, { "get /api/me": ["/api/menu"] }), timer);
+  const timer = await teach(() => "/", async (p) => { await all(p, "/api/me", "/api/menu"); await wait(EARLY_MS + 50); await p.get("/api/badge"); });
+  check("a read a second later waits for something else", eq(timer, { "get /api/me": ["/api/menu"] }), timer);
   const search = async (p: Page, pause: number, between: string[] = []): Promise<void> => { await p.get("/api/me"); act(); await p.post("/api/notes"); await all(p, ...between); await wait(pause); await p.get("/api/search"); };
   const paused = await teach(() => "/", (p) => search(p, 120)), once = await teach(() => "/", (p, i) => search(p, i === 1 ? 0 : 120)), later = await teach(() => "/", (p) => search(p, 120, ["/api/tags"]));
   check("so does one that is never quick after the user's write", eq(paused, {}) && eq(once, { "post /api/notes": ["/api/search"] }), [paused, once]);
@@ -508,10 +520,21 @@ const gate = (): { open(): void; passed: Promise<unknown> } => { let open!: () =
   check("a list and its items are two kinds, and a short word with a digit is a word", eq(slash.data, { "/v1/orders/": [""] }), slash);
   const icon = byHand(4, (i) => { const at = { page: "/parts/" + i }; return [[0, "/me", at], [15, "/icons?at=%2Fparts%2Findex", at]]; });
   check("inside a longer value only ids are copied", eq(icon.after["get /me"], ["/icons?at=%2Fparts%2Findex"]), icon);
-  const before = byHand(10, (i) => [[0, "/long-ago"], [2000, "/me"], [2015, "/rows?part=2", { ms: 500 }], [2016, "/rows?part=1"], [2017, "/flags", { ms: i < 2 ? 500 : 10 }], [2018, "/limits", { ms: i < 3 ? 500 : 10 }], [2040, "/end"], [2045, "/later"], [3500, "/last"]]).beside["get /end"];
-  check("a read does not wait for what came later within a second, or had no answer yet more than 2 times out of 10; of a kind, one that had is enough", eq(before.sort(), ["get /end", "get /later", "get /limits"]), before);
+  const end = (n: number, load: (i: number) => Line[]): string[] => byHand(n, (i) => [...load(i), [2040, "/end"], [2045, "/later"], ...(i < 2 ? [[2046, "/rare"] as Line] : []), [3500, "/last"]].sort((a, b) => (a[0] as number) - (b[0] as number)) as Line[]).beside["get /end"].sort();
+  const waited = end(16, (i) => [[0, "/theme", { ms: i < 3 ? 3000 : 10 }], [1, "/locale", { ms: i < 2 ? 3000 : 10 }], [2, "/notes"], [2000, "/me"], [2014, "/notes", { name: "api.post", ms: 500 }], [2015, "/flags", { ms: i < 3 ? 500 : 10 }], [2016, "/limits", { ms: i < 4 ? 500 : 10 }]]);
+  check("a read does not wait for what came later within a second, or had no answer yet more than 2 times out of 10, on 3 page loads or more", !waited.some((x) => ["get /last", "get /rare", "get /flags", "get /locale", "get /me"].includes(x)) && ["get /later", "get /limits"].every((x) => waited.includes(x)), waited);
+  check("a write is one, whether or not the page has read the same address", waited.includes("post /notes") && !waited.includes("again post /notes"), waited);
+  check("an answer from long before says nothing", waited.includes("get /theme"), waited);
+  const parts = end(4, () => [[2000, "/me"], [2015, "/rows?part=2", { ms: 500 }], [2016, "/rows?part=1"], [2017, "/rows?part=3", { ms: 500 }], [2041, "/rows?part=4"], [2042, "/none", { ms: 0 }]]);
+  check("of a kind, one that had its answer is enough, whatever comes later", eq(parts, ["get /later", "get /none"]), parts);
+  const slow = byHand(4, () => [[0, "/me"], [900, "/menu"]]);
+  check("tests may run on a slow machine", eq(slow.after, { "get /me": ["/menu"] }), slow);
+  const again = end(10, (i) => [[0, "/config"], [1, "/user"], [2000, "/me"], [2005, "/config"], [2020, "/config", { ms: i < 3 ? 500 : 10 }], [2021, "/user", { ms: i < 2 ? 500 : 10 }]]);
+  check("another look is a kind of its own, and the last one counts", eq(again, ["again get /config", "get /later"]), again);
+  const signin = byHand(4, () => [[0, "/start"], [15, "/me", { ms: 5 }], [30, "/callback"], [45, "/me"]]);
+  check("a request that came later, but also before, may change it", !signin.beside["get /me"].includes("get /callback"), signin);
   const { beside } = byHand(4, () => [[0, "/me", { ms: 500 }], [20, "/news", clicked], [40, "/end"], [60, "/more", clicked]]);
-  check("what was asked for before a click or after the next says nothing", eq(beside["get /end"], ["get /end"]), beside);
+  check("what was asked for before a click or after the next says nothing", eq(beside["get /end"], []), beside);
   const print = await teach((i) => (i > 30 ? "/app/print" : "/app/list"), async (p, i) => { await p.get("/api/me"); await p.get(i > 30 ? "/api/template" : "/api/menu"); }, plain, 33);
   check("a kind of page can have as many reads as the others, but not the same", eq(print, { "get /api/me": ["/api/menu"], "get /api/me @/app/print#": ["/api/template"] }), print);
 

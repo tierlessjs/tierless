@@ -1,5 +1,6 @@
 import type { Exec, Peer, ResourceRequest } from "./types.mjs";
-/** How long an early answer waits for the page to ask, in ms. */
+/** How long an early answer waits for the page to ask, in ms. A read that a page makes this
+ *  long after an answer doesn't follow it: it waits for a timer, or an index. */
 export declare const EARLY_MS = 1000;
 /** One request of a page, as the gateway saw it. */
 export interface RequestRecord {
@@ -30,9 +31,11 @@ export interface ReadRules {
     data: Record<string, string[]>;
     /** What to read after each kind of request on each kind of page. Without the page: on all others. */
     after: Record<string, string[]>;
-    /** For each kind of read, the kinds of requests it does not wait for: in the tests they came
-     *  only after it, within EARLY_MS, or more than one time in five had no answer yet when it
-     *  was made. Any other request, also one the tests never saw near it, may change its answer. */
+    /** For each kind of read, the kinds of requests it does not wait for. On LOADS page loads or
+     *  more they had no answer yet when the page made it, and it did not make it just after their
+     *  answer SHARE of the times; or they only ever came after it, within EARLY_MS. Any other
+     *  request, also one the tests never saw near it, may change its answer. Another look at
+     *  something the page has had is a kind of its own: "again get /me". */
     beside: Record<string, string[]>;
 }
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after

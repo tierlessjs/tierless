@@ -20,15 +20,13 @@ import { onNews, watch } from "./news.mjs";
 import { RawJsonBody } from "./transport.mjs";
 import type { Exec, Peer, ResourceRequest } from "./types.mjs";
 
-/** How long an early answer waits for the page to ask, in ms. */
+/** How long an early answer waits for the page to ask, in ms. A read that a page makes this
+ *  long after an answer doesn't follow it: it waits for a timer, or an index. */
 export const EARLY_MS = 1000;
 /** So many reads are made ahead for a page at once, counting those it has no use for any more. */
 const MOST = 50;
 /** A rule has to hold this often, on this many page loads. */
 const SHARE = 0.8, LOADS = 3;
-/** A read follows a request if the page makes it within this time of the answer, in ms. One
- *  that comes later waits for something else: a timer, or an index that has to catch up. */
-const SOON = 500;
 /** What a page asks for within this time of an answer, in ms, it asks for at once. */
 const AT_ONCE = 100;
 /** After this many reads of a kind that were of no use, a page gets no more of them until it
@@ -205,16 +203,18 @@ export interface ReadRules {
   data: Record<string, string[]>;
   /** What to read after each kind of request on each kind of page. Without the page: on all others. */
   after: Record<string, string[]>;
-  /** For each kind of read, the kinds of requests it does not wait for: in the tests they came
-   *  only after it, within EARLY_MS, or more than one time in five had no answer yet when it
-   *  was made. Any other request, also one the tests never saw near it, may change its answer. */
+  /** For each kind of read, the kinds of requests it does not wait for. On LOADS page loads or
+   *  more they had no answer yet when the page made it, and it did not make it just after their
+   *  answer SHARE of the times; or they only ever came after it, within EARLY_MS. Any other
+   *  request, also one the tests never saw near it, may change its answer. Another look at
+   *  something the page has had is a kind of its own: "again get /me". */
   beside: Record<string, string[]>;
 }
 
 /** A read that followed `t`: asked for after `t` was answered. */
 interface Follower { t: RequestRecord; b: RequestRecord }
 const gapOf = ({ t, b }: Follower): number => b.at - t.at - t.ms;
-const loadsOf = (all: RequestRecord[]): number => new Set(all.map((r) => r.s)).size;
+const loadsOf = (all: { s: string }[]): number => new Set(all.map((r) => r.s)).size;
 
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
  *  SHARE of the requests of that kind, seen on LOADS page loads or more. The search ends
@@ -242,7 +242,7 @@ export function learnReads(records: RequestRecord[]): ReadRules {
       let cut: string | undefined;                                // the kind of a read that came at once, but after the test had clicked: no telling which it followed
       for (const b of load.slice(i + 1)) {
         if (b.prompted && b.at >= answered - 1 && b.at <= answered + AT_ONCE) cut = kind(b);
-        if (b.prompted || (b.path === t.path && b.name === t.name) || b.at > answered + SOON) break;
+        if (b.prompted || (b.path === t.path && b.name === t.name) || b.at > answered + EARLY_MS) break;
         if (isWrite(b.name)) wrote.push(kind(b));
         else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && wrote.every((w) => free.get(kind(b))!.has(w)) && !followers.some((x) => x.b.path === b.path)) followers.push({ t, b });
       }
@@ -262,7 +262,7 @@ export function learnReads(records: RequestRecord[]): ReadRules {
         if (loadsOf(explained.map((x) => x.t)) < LOADS || explained.length < SHARE * could.length || explained.every((x) => saved.has(x.b) && gapOf(x) > AT_ONCE)) break;
         const gaps = explained.map(gapOf).sort((a, b) => a - b);
         found.push({ get, ms: gaps[gaps.length >> 1] });
-        beside[k] = [...free.get(k)!.add(k)];                     // rows of a list don't wait for each other
+        beside[k] = [...free.get(k)!];
         const done = new Set(explained);
         rest = rest.filter((x) => !done.has(x));
       }
@@ -298,26 +298,41 @@ function operations(records: RequestRecord[], data: ReadRules["data"]): void {
   }
 }
 
+/** A kind of request, for ReadRules.beside. */
+const lookOf = (kind: string, again: boolean): string => (again && kind.startsWith("get ") ? "again " + kind : kind);
+
 /** What was asked for around each read, with no user action or news in between. `free`: for
  *  each kind of read, the kinds of requests it did not wait for (ReadRules.beside). `saved`:
  *  the reads after a write that the user had the page make. */
 function neighbours(pageLoads: RequestRecord[][], kind: (r: RequestRecord) => string): { free: Map<string, Set<string>>; saved: Set<RequestRecord> } {
-  const times = new Map<string, Map<string, boolean[]>>(), saved = new Set<RequestRecord>();   // times: had one its answer, each time it came before the read
-  for (const load of pageLoads) load.forEach((b, i) => {
-    if (!isRead(b.name)) return;
-    if (!times.has(kind(b))) times.set(kind(b), new Map());
-    const of = times.get(kind(b))!, had = new Map<string, boolean>();   // had, by kind: one of them its answer
-    let wrote = false, j = i - 1;
-    for (; j >= 0 && !load[j + 1].prompted; j--) {
-      const x = load[j], since = b.at - x.at - x.ms;
-      wrote ||= isWrite(x.name);
-      had.set(kind(x), since >= -1 || !!had.get(kind(x)));
-    }
-    if (wrote && load[j + 1].prompted) saved.add(b);
-    for (const [k, was] of had) put(of, k, was);
-    for (const x of load.slice(i + 1)) { if (x.prompted || x.at - b.at - b.ms > EARLY_MS) break; if (!of.has(kind(x))) of.set(kind(x), []); }
-  });
-  return { free: new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, was]) => !was.length || was.filter(Boolean).length < SHARE * was.length).map(([k]) => k))])), saved };
+  // what a page had of a kind of request when it made a read. OLD: an answer from before AT_ONCE, which says nothing. LATER: it only asked afterwards
+  const [LATER, OPEN, OLD, NEW] = [0, 1, 2, 3];
+  const times = new Map<string, Map<string, { s: string; was: number }[]>>(), saved = new Set<RequestRecord>();
+  for (const load of pageLoads) {
+    const first = new Map<string, number>();                      // by path: when the page had its first answer
+    for (const r of load) if (isRead(r.name)) first.set(r.path, Math.min(first.get(r.path) ?? Infinity, r.at + r.ms));
+    const look = (r: RequestRecord): string => lookOf(kind(r), first.get(r.path)! < r.at);
+    load.forEach((b, i) => {
+      if (!isRead(b.name)) return;
+      if (!times.has(kind(b))) times.set(kind(b), new Map());
+      const had = new Map<string, number>(), met = new Set<string>();   // had, by kind: the most of one. met: of several looks at one address the last one counts
+      let wrote = false, j = i - 1;
+      for (; j >= 0 && !load[j + 1].prompted; j--) {
+        const x = load[j], since = b.at - x.at - x.ms, k = look(x);
+        wrote ||= isWrite(x.name);
+        if (!met.has(k + x.path)) had.set(k, Math.max(had.get(k) ?? OPEN, since < -1 ? OPEN : since > AT_ONCE ? OLD : NEW));
+        met.add(k + x.path);
+      }
+      if (wrote && load[j + 1].prompted) saved.add(b);
+      for (const x of load.slice(i + 1)) { if (x.prompted || x.at - b.at - b.ms > EARLY_MS) break; if (!had.has(look(x))) had.set(look(x), LATER); }
+      for (const [k, was] of had) put(times.get(kind(b))!, k, { s: b.s, was });
+    });
+  }
+  const isFree = (all: { s: string; was: number }[]): boolean => {
+    const open = all.filter((x) => x.was === OPEN), recent = all.filter((x) => x.was === NEW).length;
+    return open.length ? loadsOf(open) >= LOADS && recent < SHARE * (recent + open.length) : loadsOf(all) >= LOADS && all.every((x) => x.was === LATER);
+  };
+  return { free: new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, all]) => isFree(all)).map(([k]) => k))])), saved };
 }
 
 /** The address that explains most of these followers, all of one kind. Each of its parts is
@@ -404,8 +419,8 @@ export function readAhead(rules: ReadRules): ReadAhead {
     const wasted = new Map<string, number>();                          // by kind: reads of no use since the page last asked for one
     let held: Read[] = [], making = 0, last = 0, news = 0, headers: Headers | undefined, cookie: string | undefined;   // headers: what the page's last read carried
     const send = (msg: object, bin?: Uint8Array): Promise<{ waited?: number } | undefined> => peer.request(msg, bin).then((r) => r.obj as object, () => undefined);
-    /** Does `r` wait for `x`? Of the kind that it follows, only for one that may lead to the same address: rows of a list each read their own. */
-    const waitsFor = (r: Read, x: Request): boolean => !rules.beside[r.kind]?.includes(x.kind) && (x.kind !== r.by || needsAnswer(r.get) || (x.leads ??= new Set(next(x).map((y) => y.path))).has(r.path));
+    /** Does `r` wait for `x`? Rows of a list don't wait for each other. And of the kind that a read follows, it waits only for one that may lead to the same address. */
+    const waitsFor = (r: Read, x: Request): boolean => x.kind !== r.kind && !rules.beside[r.kind]?.includes(lookOf(x.kind, x.change)) && (x.kind !== r.by || needsAnswer(r.get) || (x.leads ??= new Set(next(x).map((y) => y.path))).has(r.path));
     /** Worth holding a read for. One that takes longer may be a long poll, or an export. */
     const isNew = (x?: Request): boolean => !!x && busy.has(x) && Date.now() - x.at < EARLY_MS;
     const outdated = (x: Request): Read[] => [...out].filter((r) => x.change || r.path === x.path || waitsFor(r, x));
