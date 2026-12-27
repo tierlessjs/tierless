@@ -248,7 +248,7 @@ export function coalesceGets(inner, paths) {
             }
         } // a read asked for after a write must not join one from before it
         const [path, , opts] = (r.args ?? []);
-        if (!allow.has(String(path).split("?")[0]))
+        if (r.alone || !allow.has(String(path).split("?")[0]))
             return inner(req); // not a verified endpoint: never joined
         const h = opts?.headers ?? {};
         const cred = CRED_HEADERS.map((n) => {

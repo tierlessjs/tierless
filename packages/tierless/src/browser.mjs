@@ -99,7 +99,7 @@ traceUrl = globalThis.__TIERLESS_TRACE__ ?? stored("tierlessTraceUrl"), profileU
     const hello = new Promise((r) => { helloResolve = r; });
     let early; // once the hello says the gateway records or reads ahead (read-ahead.mts)
     raw.on("hello", (payload) => {
-        if (payload?.ahead && typeof document !== "undefined")
+        if (payload?.ahead && typeof document !== "undefined" && typeof addEventListener === "function")
             early = earlyAnswers(raw, ws);
         helloResolve({ blob: payload?.blob ?? null, sealed: payload?.sealed, preboot: payload?.preboot ?? null, ...(payload?.forceBrowser?.length ? { forceBrowser: payload.forceBrowser } : {}) });
         return { obj: { type: "ok" } };

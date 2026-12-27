@@ -74,13 +74,13 @@ export const memoryStore = () => {
 // tabs last-write-win the index; any drift — an indexed path whose body was evicted,
 // or an index surviving a cleared cache — surfaces as a missing body on a 304 and
 // falls back to one unconditional crossing.
+export const INDEX_KEY = "tierlessEnvelopeIndex";
 export const cacheStorageStore = (cacheName = "tierless-envelopes") => {
     const key = (p) => "https://tierless.invalid" + (p.startsWith("/") ? p : "/" + p);
-    const LS_KEY = "tierlessEnvelopeIndex";
     const idx = new Map();
     const load = () => {
         try {
-            for (const [p, e] of Object.entries(JSON.parse(localStorage.getItem(LS_KEY) || "{}")))
+            for (const [p, e] of Object.entries(JSON.parse(localStorage.getItem(INDEX_KEY) || "{}")))
                 idx.set(p, e);
         }
         catch { /* no index yet, or storage denied: stay cold */ }
@@ -110,7 +110,7 @@ export const cacheStorageStore = (cacheName = "tierless-envelopes") => {
             // is at least VISIBLE to the debug log instead of silently costing full price
             await (await caches.open(cacheName)).put(key(p), new Response(json, { headers: { "content-type": "application/json" } }));
             idx.set(p, etag);
-            localStorage.setItem(LS_KEY, JSON.stringify(Object.fromEntries(idx))); // body FIRST: an index entry must never precede its body
+            localStorage.setItem(INDEX_KEY, JSON.stringify(Object.fromEntries(idx))); // body FIRST: an index entry must never precede its body
         },
     };
 };

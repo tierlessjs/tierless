@@ -36,6 +36,8 @@ export const PROTOCOL_VERSION = 2;
 const MAGIC = 0x544c5700 | PROTOCOL_VERSION;   // "TLW" + version byte
 /** magic+version, jsonLen, binLen — every reader of the raw frame uses this. */
 export const HEADER_BYTES = 12;
+/** Whether a WebSocket message is one of ours, of any version. */
+export const isFrame = (data: unknown): boolean => data instanceof ArrayBuffer && data.byteLength >= HEADER_BYTES && (new DataView(data).getUint32(0) & 0xffffff00) === 0x544c5700;
 
 export function encodeMessage(obj: object, bin: Uint8Array | ArrayBufferLike = EMPTY): Uint8Array {
   const json = te.encode(JSON.stringify(obj));

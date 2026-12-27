@@ -145,7 +145,7 @@ export function connect({ url, protocols, exec, bundle, tier = "browser", heap =
   const hello: Promise<import("./adapt-session-auth.mjs").SessionHello> = new Promise((r) => { helloResolve = r; });
   let early: ReturnType<typeof earlyAnswers> | undefined;         // once the hello says the gateway records or reads ahead (read-ahead.mts)
   raw.on("hello", (payload: { blob?: string | null; sealed?: boolean; preboot?: Record<string, unknown> | null; forceBrowser?: string[]; ahead?: boolean }) => {
-    if (payload?.ahead && typeof document !== "undefined") early = earlyAnswers(raw, ws);
+    if (payload?.ahead && typeof document !== "undefined" && typeof addEventListener === "function") early = earlyAnswers(raw, ws);
     helloResolve({ blob: payload?.blob ?? null, sealed: payload?.sealed, preboot: payload?.preboot ?? null, ...(payload?.forceBrowser?.length ? { forceBrowser: payload.forceBrowser } : {}) });
     return { obj: { type: "ok" } };
   });

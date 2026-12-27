@@ -169,13 +169,18 @@ const asks = (between: string): Promise<void> => served.page.evaluate(`(async ()
 const own = async (between: string): Promise<boolean> => { const n = crossed("served.jsonl").length; await asks(between); return crossed("served.jsonl").length - n === 2; };
 const hears = (listen: string): Promise<boolean> => own(`await new Promise((heard) => { ${listen} })`);
 check("so it does after a message its handler does not look at, from another tab", await hears(`const [a, b] = [new BroadcastChannel("x"), new BroadcastChannel("x")]; a.onmessage = () => { heard(); }; b.postMessage(1);`));
-check("from a worker", await hears(`new Worker(URL.createObjectURL(new Blob(["postMessage(1)"]))).onmessage = () => { heard(); };`));
-check("or from the service worker", await hears(`navigator.serviceWorker.onmessage = () => { heard(); }; navigator.serviceWorker.dispatchEvent(new MessageEvent("message"));`));
+check("not after one from a worker of the page's own", !await hears(`new Worker(URL.createObjectURL(new Blob(["postMessage(1)"]))).onmessage = () => { heard(); };`));
+check("nor over a port of its own", !await hears(`const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { heard(); }; port2.postMessage(1);`));
+check("but after one from the service worker", await hears(`navigator.serviceWorker.addEventListener("message", () => { heard(); }); navigator.serviceWorker.dispatchEvent(new MessageEvent("message"));`));
 check("not after one from a frame", !await hears(`onmessage = (e) => { if (e.data === "hi") heard(); }; document.body.append(Object.assign(document.createElement("iframe"), { srcdoc: "<script>parent.postMessage('hi', '*')</script>" }));`));
 const tab = await served.context.newPage();
 await tab.goto(pageUrl + "/other"); await tab.evaluate(`setInterval(() => { localStorage.setItem("x", String(Math.random())); }, 20)`);
 check("but after another tab wrote to localStorage", await hears(`addEventListener("storage", heard, { once: true });`));
 await tab.close();
+const cached = await served.context.newPage();
+await cached.goto(pageUrl + "/other"); await cached.evaluate(`setInterval(() => { localStorage.setItem("tierlessEnvelopeIndex", String(Math.random())); }, 20)`);
+check("not if that was Tierless's own list of what its cache holds", !await hears(`addEventListener("storage", heard, { once: true });`));
+await cached.close();
 check("and after the user acted or came back to the tab, not otherwise", !await own("") && await own(`document.body.dispatchEvent(new Event("input", { bubbles: true }))`) && await own(`document.dispatchEvent(new Event("visibilitychange"))`));
 
 // ---- a cookie session ------------------------------------------------------------------------------

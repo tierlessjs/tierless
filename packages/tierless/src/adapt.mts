@@ -262,7 +262,7 @@ export function coalesceGets(inner: Exec, paths: Iterable<string>): Exec {
     const r = req as ResourceRequest;
     if (r.name !== "api.get") { try { return await inner(req); } finally { inflight.clear(); } }   // a read asked for after a write must not join one from before it
     const [path, , opts] = (r.args ?? []) as [unknown, unknown, { headers?: Record<string, string> }?];
-    if (!allow.has(String(path).split("?")[0])) return inner(req);     // not a verified endpoint: never joined
+    if (r.alone || !allow.has(String(path).split("?")[0])) return inner(req);     // not a verified endpoint: never joined
     const h = opts?.headers ?? {};
     const cred = CRED_HEADERS.map((n) => {
       const k = Object.keys(h).find((x) => x.toLowerCase() === n);

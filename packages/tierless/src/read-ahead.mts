@@ -12,8 +12,8 @@
 // the page another request's answer: an early answer is used once, for the exact address,
 // with the same headers. It can be older than the page's own read would have been, by
 // EARLY_MS or so, and what may have made a difference drops it: the page has the answer to a
-// write, to something it had asked before, or to a request that comes before that read in the
-// tests; the user does something; or a message comes (news.mts).
+// write, to something it had asked before, or to a request that the tests did not see beside
+// that read; the user does something; or a message comes (news.mts).
 import { AUTH_FIELD, SESSION_AUTH_HEADER, applyRotation, cookieId, sameLogin } from "./adapt-session-auth.mjs";
 import { execReply } from "./host.mjs";
 import { onNews, watch } from "./news.mjs";
@@ -22,7 +22,7 @@ import type { Exec, Peer, ResourceRequest } from "./types.mjs";
 
 /** How long an early answer waits for the page to ask, in ms. */
 export const EARLY_MS = 1000;
-/** A page has this many early reads at once at most. */
+/** So many reads are made ahead for a page at once, counting those it has no use for any more. */
 const MOST = 50;
 /** A rule has to hold this often, on this many page loads. */
 const SHARE = 0.8, LOADS = 3;
@@ -44,9 +44,9 @@ const isRead = (name: string): boolean => name === "api.get";
 const isWrite = (name: string): boolean => !/\.(get|head|options)$/.test(name);
 /** It worked: 2xx, or 304 for "your copy is still right". */
 const isOk = (env: Envelope | null): env is Envelope => typeof env?.status === "number" && ((env.status >= 200 && env.status < 300) || env.status === 304);
-/** Not worth sending early. Pages fetch an answer over 1 MB themselves (TIERLESS_BROWSE_OVER).
- *  Of one with an ETag the browser keeps a copy and only has it checked, which moves no body;
- *  moving it early is worth a round trip up to 50 kB. */
+/** Not to be read ahead once this is known. Pages fetch an answer over 1 MB themselves
+ *  (TIERLESS_BROWSE_OVER). Of one with an ETag the browser keeps a copy and only has it
+ *  checked, which moves no body; moving it early is worth a round trip up to 50 kB. */
 const isLarge = ({ headers, body }: Envelope): boolean => (body instanceof RawJsonBody ? body.text : typeof body === "string" ? body : "").length > (headers?.etag ? 50_000 : 1_000_000);
 const headersOf = (args: unknown[]): Headers => (args[2] as { headers?: Headers } | undefined)?.headers ?? {};
 const put = <V,>(m: Map<string, V[]>, k: string, v: V): void => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
@@ -162,7 +162,7 @@ export interface RequestRecord {
   /** The page had news (news.mts) since the request before: the user acted, or a message came. */
   prompted?: true;
   hdr: number; ok: boolean;
-  /** Its answer is not worth sending early. */
+  /** Its answer is too large to be read ahead (isLarge). */
   large?: true;
   /** Parts of its address that earlier answers held: part -> [request n, place][]. */
   from?: Record<string, [number, string][]>;
@@ -205,20 +205,22 @@ export interface ReadRules {
   data: Record<string, string[]>;
   /** What to read after each kind of request on each kind of page. Without the page: on all others. */
   after: Record<string, string[]>;
-  /** For each kind of read, the other kinds of requests that come before it: when a page asked
-   *  for both, one of these had its answer by then, SHARE of the times or more. */
-  waits: Record<string, string[]>;
+  /** For each kind of read, the kinds of requests it does not wait for: in the tests they came
+   *  only after it, within EARLY_MS, or more than one time in five had no answer yet when it
+   *  was made. Any other request, also one the tests never saw near it, may change its answer. */
+  beside: Record<string, string[]>;
 }
 
 /** A read that followed `t`: asked for after `t` was answered. */
 interface Follower { t: RequestRecord; b: RequestRecord }
+const gapOf = ({ t, b }: Follower): number => b.at - t.at - t.ms;
 const loadsOf = (all: RequestRecord[]): number => new Set(all.map((r) => r.s)).size;
 
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
- *  SHARE of the requests of that kind, seen on LOADS page loads or more, and did not pause
- *  before it each time. The search ends where the user acts or news comes in: a read after
- *  that has a reason of its own. It goes on past a write unless the read is one that waits
- *  for it. */
+ *  SHARE of the requests of that kind, seen on LOADS page loads or more. The search ends
+ *  where the user acts or news comes in: a read after that has a reason of its own. It goes on
+ *  past a write unless the read is one that waits for it. After a save the page may pause on
+ *  purpose, for an index to catch up: no rule if it did each time. */
 export function learnReads(records: RequestRecord[]): ReadRules {
   const pageLoads = [...groupBy(records, (r) => r.s).values()];
   for (const load of pageLoads) load.sort((a, b) => a.n - b.n);
@@ -228,7 +230,7 @@ export function learnReads(records: RequestRecord[]): ReadRules {
   dataPlaces("#", records.map((r) => ({ r, segs: parse(cut(r.page, "#")[1]).segs })), data);
   operations(records, data);
   const names = namer(data), kinds = new Map(records.map((r) => [r, names.kind(r.name, r.path)])), kind = (r: RequestRecord): string => kinds.get(r)!;
-  const large = new Set(records.filter((r) => r.large).map(kind)), { first, paused } = before(pageLoads, kind);
+  const large = new Set(records.filter((r) => r.large).map(kind)), { free, saved } = neighbours(pageLoads, kind);
 
   const seen = new Map<string, { t: RequestRecord; followers: Follower[]; cut?: string }[]>();
   for (const load of pageLoads) {
@@ -242,12 +244,12 @@ export function learnReads(records: RequestRecord[]): ReadRules {
         if (b.prompted && b.at >= answered - 1 && b.at <= answered + AT_ONCE) cut = kind(b);
         if (b.prompted || (b.path === t.path && b.name === t.name) || b.at > answered + SOON) break;
         if (isWrite(b.name)) wrote.push(kind(b));
-        else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && !wrote.some((w) => first.get(kind(b))!.has(w)) && !followers.some((x) => x.b.path === b.path)) followers.push({ t, b });
+        else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && wrote.every((w) => free.get(kind(b))!.has(w)) && !followers.some((x) => x.b.path === b.path)) followers.push({ t, b });
       }
       for (const k of [kind(t), kind(t) + names.on(t.page)]) put(seen, k, { t, followers, cut });
     });
   }
-  const after: ReadRules["after"] = {}, waits: ReadRules["waits"] = {};
+  const after: ReadRules["after"] = {}, beside: ReadRules["beside"] = {};
   for (const [name, all] of seen) {
     if (loadsOf(all.map((x) => x.t)) < LOADS) continue;
     const found: { get: string; ms: number }[] = [];               // ms: how long after the answer pages asked
@@ -257,10 +259,10 @@ export function learnReads(records: RequestRecord[]): ReadRules {
       while (rest.length) {
         const { get, explained } = commonAddress(k, rest, copied), needs = [...get.matchAll(PLACES)].flatMap(([, at]) => (at.startsWith("answer ") ? [at.slice(7)] : []));
         const could = all.filter((x) => x.cut !== k && needs.every((at) => x.t.has?.includes(at)));   // an answer without the value names nothing to read
-        if (loadsOf(explained.map((x) => x.t)) < LOADS || explained.length < SHARE * could.length || explained.every((x) => paused.has(x.b))) break;
-        const gaps = explained.map((x) => x.b.at - x.t.at - x.t.ms).sort((a, b) => a - b);
+        if (loadsOf(explained.map((x) => x.t)) < LOADS || explained.length < SHARE * could.length || explained.every((x) => saved.has(x.b) && gapOf(x) > AT_ONCE)) break;
+        const gaps = explained.map(gapOf).sort((a, b) => a - b);
         found.push({ get, ms: gaps[gaps.length >> 1] });
-        waits[k] = [...first.get(k)!].filter((x) => x !== k);     // rows of a list don't wait for each other
+        beside[k] = [...free.get(k)!.add(k)];                     // rows of a list don't wait for each other
         const done = new Set(explained);
         rest = rest.filter((x) => !done.has(x));
       }
@@ -270,7 +272,7 @@ export function learnReads(records: RequestRecord[]): ReadRules {
   // a page's own list counts only where it differs from what holds on every page
   const same = (a: string[] = [], b: string[] = []): boolean => a.length === b.length && a.every((x) => b.includes(x));
   for (const [k, all] of seen) { const every = kind(all[0].t); if (same(after[k], k === every ? [] : after[every])) delete after[k]; }
-  return { data, after, waits };
+  return { data, after, beside };
 }
 
 /** Where addresses hold data: after these beginnings there are numbers or UUIDs, or half or
@@ -296,27 +298,26 @@ function operations(records: RequestRecord[], data: ReadRules["data"]): void {
   }
 }
 
-/** What came before each read, since the user acted or news came in. `first`: for each kind
- *  of read, the kinds of requests of which one had just been answered, SHARE of the times.
- *  `paused`: the reads a page made after the user had it write something, when nothing had
- *  come in for longer than AT_ONCE. It may wait on purpose, for an index to catch up. */
-function before(pageLoads: RequestRecord[][], kind: (r: RequestRecord) => string): { first: Map<string, Set<string>>; paused: Set<RequestRecord> } {
-  const times = new Map<string, Map<string, boolean[]>>(), paused = new Set<RequestRecord>();   // times: had one its answer, each time
+/** What was asked for around each read, with no user action or news in between. `free`: for
+ *  each kind of read, the kinds of requests it did not wait for (ReadRules.beside). `saved`:
+ *  the reads after a write that the user had the page make. */
+function neighbours(pageLoads: RequestRecord[][], kind: (r: RequestRecord) => string): { free: Map<string, Set<string>>; saved: Set<RequestRecord> } {
+  const times = new Map<string, Map<string, boolean[]>>(), saved = new Set<RequestRecord>();   // times: had one its answer, each time it came before the read
   for (const load of pageLoads) load.forEach((b, i) => {
     if (!isRead(b.name)) return;
-    const had = new Map<string, boolean>();                       // by kind: one of them its answer
-    let quiet = Infinity, wrote = false, j = i - 1;
-    for (; j >= 0 && !load[j + 1].prompted; j--) {
-      const x = load[j], since = b.at - x.at - x.ms, answered = since >= -1;
-      if (answered) quiet = Math.min(quiet, since);
-      wrote ||= isWrite(x.name);
-      if (since < EARLY_MS) had.set(kind(x), answered || !!had.get(kind(x)));
-    }
-    if (wrote && quiet > AT_ONCE && load[j + 1].prompted) paused.add(b);
     if (!times.has(kind(b))) times.set(kind(b), new Map());
-    for (const [k, was] of had) put(times.get(kind(b))!, k, was);
+    const of = times.get(kind(b))!, had = new Map<string, boolean>();   // had, by kind: one of them its answer
+    let wrote = false, j = i - 1;
+    for (; j >= 0 && !load[j + 1].prompted; j--) {
+      const x = load[j], since = b.at - x.at - x.ms;
+      wrote ||= isWrite(x.name);
+      had.set(kind(x), since >= -1 || !!had.get(kind(x)));
+    }
+    if (wrote && load[j + 1].prompted) saved.add(b);
+    for (const [k, was] of had) put(of, k, was);
+    for (const x of load.slice(i + 1)) { if (x.prompted || x.at - b.at - b.ms > EARLY_MS) break; if (!of.has(kind(x))) of.set(kind(x), []); }
   });
-  return { first: new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, was]) => was.filter(Boolean).length >= SHARE * was.length).map(([k]) => k))])), paused };
+  return { free: new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, was]) => !was.length || was.filter(Boolean).length < SHARE * was.length).map(([k]) => k))])), saved };
 }
 
 /** The address that explains most of these followers, all of one kind. Each of its parts is
@@ -361,24 +362,23 @@ export type ReadAhead = (exec: Exec, peer: Peer, done?: (path: string, waited: n
 
 /** Serve pages by the rules. Once a request of a page has its answer, the reads that follow
  *  it are made here, and once those have theirs, the reads that follow them. Each is held
- *  while a request is under way that comes before it.
+ *  while a request is under way that it waits for.
  *
  *  An answer can put reads out of date that began before it: all of them if it is to a write
  *  or to something the page had asked before, since then it looks for a change; else those
- *  that come after it. The page drops them when it gets that answer.
+ *  that wait for it. The page drops them when it gets that answer.
  *
  *  The page is sent three messages. "ahead": this read is being made; it goes out before the
  *  answer that would make the page ask for it, and says how much of the page's news the
  *  gateway knew of. "early": its answer, or null if there is none, and the reads this answer
  *  puts out of date. "late": these reads are out of date. */
 export function readAhead(rules: ReadRules): ReadAhead {
-  /** `change`: a write, or a read the page had an answer to before. `above`: the kinds of
-   *  early reads that led to it. `leads`: where it leads, as far as that can be told without
-   *  its answer. */
-  interface Request { path: string; kind: string; change: boolean; page: string; tier: string; above: string[]; leads?: Set<string> }
-  /** `by`: the kind of the request it follows, `get`: with this address. `old`: an early
-   *  answer has put it out of date, so it may be made again. */
-  interface Read extends Request { n: number; by: string; get: string; rule: string; old?: true }
+  /** `n`: its place in the order of events. `change`: a write, or a read the page had an
+   *  answer to before. `above`: the kinds of early reads that led to it. `leads`: where it
+   *  leads, as far as that can be told without its answer. */
+  interface Request { n: number; path: string; kind: string; change: boolean; page: string; tier: string; above: string[]; leads?: Set<string> }
+  /** `by`: the kind of the request it follows, `get`: with this address. `behind`: a request it waits for. */
+  interface Read extends Request { by: string; get: string; rule: string; behind?: Request }
   const { kind: kindOf, on } = namer(rules.data);
   const ruleAfter = (kind: string, page: string): string => { const here = kind + on(page); return here in rules.after ? here : kind; };
   /** The reads that follow a request. Before its answer is there, only those that need nothing from it. */
@@ -393,35 +393,43 @@ export function readAhead(rules: ReadRules): ReadAhead {
    *  other rights than the tests' user, or where the app has changed. From ENOUGH on it counts
    *  how often the rule came up, and one read in ENOUGH is made. */
   const idle = new Map<string, number>();
+  /** Paths with a large answer (isLarge). */
+  const large = new Set<string>();
   const rests = (rule: string): boolean => { const n = idle.get(rule) ?? 0; if (n < ENOUGH) return false; idle.set(rule, n + 1); return (n + 1) % ENOUGH > 0; };
 
   return (exec, peer, done) => {
     const busy = new Set<Request>();                                   // under way: the page's own, and those made here
     const out = new Set<Read>();                                       // read ahead, and not used or dropped yet
-    const had = new Set<string>();                                     // paths the page has had an answer to
+    const had = new Map<string, number>();                             // by path: when the page last had an answer
     const wasted = new Map<string, number>();                          // by kind: reads of no use since the page last asked for one
-    let held: Read[] = [], last = 0, news = 0, headers: Headers | undefined, cookie: string | undefined;   // headers: what the page's last read carried
+    let held: Read[] = [], making = 0, last = 0, news = 0, headers: Headers | undefined, cookie: string | undefined;   // headers: what the page's last read carried
     const send = (msg: object, bin?: Uint8Array): Promise<{ waited?: number } | undefined> => peer.request(msg, bin).then((r) => r.obj as object, () => undefined);
-    /** Does `x` come before `r`? Of the kind that `r` follows, only one that may lead to the same address: rows of a list each read their own. */
-    const isBefore = (x: Request, r: Read): boolean => !!rules.waits[r.kind]?.includes(x.kind) && (x.kind !== r.by || needsAnswer(r.get) || (x.leads ??= new Set(next(x).map((y) => y.path))).has(r.path));
-    const outdated = (x: Request): Read[] => [...out].filter((r) => r !== x && (x.change || r.path === x.path || isBefore(x, r)));
+    /** Does `r` wait for `x`? Of the kind that it follows, only for one that may lead to the same address: rows of a list each read their own. */
+    const waitsFor = (r: Read, x: Request): boolean => !rules.beside[r.kind]?.includes(x.kind) && (x.kind !== r.by || needsAnswer(r.get) || (x.leads ??= new Set(next(x).map((y) => y.path))).has(r.path));
+    const outdated = (x: Request): Read[] => [...out].filter((r) => x.change || r.path === x.path || waitsFor(r, x));
     const drop = (old: Read[]): void => { if (!old.length) return; for (const r of old) out.delete(r); void send({ type: "late", old: old.map((r) => r.n) }); };
     const changed = (): void => { drop([...out]); };
-    /** Any answer may renew the cookie. */
-    const call = async (req: ResourceRequest): Promise<Envelope> => { const env = await exec(req) as Envelope; cookie = (env?.[AUTH_FIELD] as { blob: string } | undefined)?.blob ?? cookie; return env; };
+    const call = async (req: ResourceRequest): Promise<Envelope> => {
+      const env = await exec(req) as Envelope;
+      cookie = (env?.[AUTH_FIELD] as { blob: string } | undefined)?.blob ?? cookie;   // any answer may renew it
+      if (large.size > 1000) large.clear();
+      if (env && isLarge(env)) large.add(String(req.args[0]));
+      return env;
+    };
 
     /** A request has its answer: hold the reads that follow it, and make those with nothing left to wait for. */
     const answered = (x: Request, env: Envelope | null): void => {
       if (peer.closed()) return;
       for (const { path, get, rule } of headers && isOk(env) ? next(x, env) : []) {
-        if (held.length + out.size >= MOST || [...held, ...busy, ...[...out].filter((r) => !r.old)].some((r) => r.path === path)) continue;
+        if (held.length + making >= MOST || large.has(path) || had.get(path)! > x.n || [...held, ...busy, ...out].some((r) => r.path === path)) continue;
         const kind = kindOf("api.get", path);
         if (x.above.includes(kind) || wasted.get(kind)! >= ENOUGH || rests(rule)) continue;
         held.push({ n: ++last, path, kind, change: had.has(path), page: x.page, tier: x.tier, above: [...x.above, kind], by: x.kind, get, rule });
       }
       held = held.filter((r) => {
-        if ([...busy].some((y) => isBefore(y, r))) return true;
-        busy.add(r); out.add(r);
+        if (!busy.has(r.behind!)) r.behind = [...busy].find((x) => waitsFor(r, x));
+        if (r.behind) return true;
+        busy.add(r); out.add(r); making++;
         void send({ type: "ahead", n: r.n, path: r.path, hdr: headerHash(headers!), who: cookieId(cookie), news });
         void make(r);
         return false;
@@ -429,22 +437,19 @@ export function readAhead(rules: ReadRules): ReadAhead {
     };
     const make = async (r: Read): Promise<void> => {
       let env: Envelope | null = null, early: ReturnType<typeof execReply> | undefined;
-      try { env = await call({ op: "resource", tier: r.tier, name: "api.get", args: [r.path, undefined, { headers: { ...headers, ...(cookie ? { [SESSION_AUTH_HEADER]: cookie } : {}) } }], raw: true }); early = execReply(env); } catch { env = null; }
+      try { env = await call({ op: "resource", tier: r.tier, name: "api.get", args: [r.path, undefined, { headers: { ...headers, ...(cookie ? { [SESSION_AUTH_HEADER]: cookie } : {}) } }], raw: true, alone: true }); early = execReply(env); } catch { env = null; }
       busy.delete(r);
       const old = outdated(r), none = { type: "early", n: r.n, reply: null, old: [] };   // none: the page asks itself, since it failed or can't be sent
-      for (const x of old) x.old = true;
       answered(r, out.has(r) ? env : null);                            // one that was dropped starts nothing
       const reply = await send({ ...none, reply: early?.obj ?? null, old: old.map((x) => x.n) }, early?.bin) ?? await send(none);
-      const used = reply?.waited !== undefined && isOk(env) && !isLarge(env);
-      if (reply?.waited !== undefined) wasted.delete(r.kind);
-      if (used) { had.add(r.path); idle.delete(r.rule); }
+      if (reply?.waited !== undefined) { had.set(r.path, ++last); wasted.delete(r.kind); idle.delete(r.rule); }
       else if (reply) {
         const n = wasted.get(r.kind) ?? 0, pages = idle.get(r.rule) ?? 0;
         wasted.set(r.kind, n + 1);
         if (!n && pages < ENOUGH) idle.set(r.rule, pages + 1);
       }
-      out.delete(r);
-      done?.(r.path, used ? reply.waited : undefined);
+      out.delete(r); making--;
+      done?.(r.path, reply?.waited);
     };
 
     return { changed, exec: async (req) => {
@@ -461,7 +466,7 @@ export function readAhead(rules: ReadRules): ReadAhead {
         if (had.size > 1000) had.clear();
         wasted.delete(kind);
       }
-      const r: Request = { path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [] };
+      const r: Request = { n: ++last, path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [] };
       busy.add(r);
       let env: Envelope | null = null;
       try {
@@ -469,7 +474,7 @@ export function readAhead(rules: ReadRules): ReadAhead {
         return whole && env.headers?.etag === tag ? { ...env, status: 304, body: "" } : env;
       } finally {
         busy.delete(r);
-        if (read) had.add(path);
+        if (read) had.set(path, ++last);
         drop(outdated(r));
         answered(r, env);
       }
@@ -511,9 +516,10 @@ export function earlyAnswers(peer: Peer, socket: { addEventListener(type: "close
     setTimeout(() => { end(e); }, EARLY_MS);
     if (reply) await applyRotation(reply.value as object, e.who); // a renewed cookie counts even if the answer is never used
     const status = (reply?.value as Envelope | undefined)?.status ?? 0;
-    e.arrive(!reply || (status >= 400 && status < 500) || status === 503 ? null : { obj: reply, bin });   // it may have been too early to ask, or too much at once
+    const good = (status && status < 400) || status === 504;       // else it may have been too early to ask. A 504 has taken its time already
+    e.arrive(good ? { obj: reply, bin } : null);
     await e.ended;
-    return { obj: { type: "ok", ...(e.asked === undefined ? {} : { waited: Math.max(0, at - e.asked) }) } };
+    return { obj: { type: "ok", ...(good && e.asked !== undefined ? { waited: Math.max(0, at - e.asked) } : {}) } };
   });
   return {
     ask(req) {

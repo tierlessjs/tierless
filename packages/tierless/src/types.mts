@@ -53,6 +53,9 @@ export interface ResourceRequest {
    *  had by then. */
   page?: string;
   news?: number;
+  /** Not to share an answer with another request (coalesceGets): it is read ahead, and may be
+   *  dropped when something changes. */
+  alone?: true;
 }
 
 /** The §5 stop rule's park marker (docs/migrate-arm.md): the stack must go to `tier` —

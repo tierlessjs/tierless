@@ -508,7 +508,7 @@ else if (cmd === "gateway") {
             rules = JSON.parse(readF(rulesFile, "utf8"));
         }
         catch { /* said below */ }
-        if (![rules?.data, rules?.after, rules?.waits].every((x) => x && Object.values(x).every(Array.isArray)))
+        if (![rules?.data, rules?.after, rules?.beside].every((x) => x && Object.values(x).every(Array.isArray)))
             die(`tierless gateway: ${rulesFile} holds no read-ahead rules (make them with \`tierless learn\`)`);
     }
     attachTierless(server, {

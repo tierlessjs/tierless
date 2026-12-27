@@ -413,7 +413,7 @@ if (cmd === "build") {
   let rules: ReadRules | undefined;
   if (rulesFile) {
     try { rules = JSON.parse(readF(rulesFile, "utf8")) as ReadRules; } catch { /* said below */ }
-    if (![rules?.data, rules?.after, rules?.waits].every((x) => x && Object.values(x).every(Array.isArray))) die(`tierless gateway: ${rulesFile} holds no read-ahead rules (make them with \`tierless learn\`)`);
+    if (![rules?.data, rules?.after, rules?.beside].every((x) => x && Object.values(x).every(Array.isArray))) die(`tierless gateway: ${rulesFile} holds no read-ahead rules (make them with \`tierless learn\`)`);
   }
   attachTierless(server, {
     bundle: (bundleFor ?? (EXEC_ONLY as never)) as never,

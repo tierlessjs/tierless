@@ -21,6 +21,7 @@ export interface EnvelopeStore {
     refresh?(): void;
 }
 export declare const memoryStore: () => EnvelopeStore;
+export declare const INDEX_KEY = "tierlessEnvelopeIndex";
 export declare const cacheStorageStore: (cacheName?: string) => EnvelopeStore;
 export declare function conditionalCrossings({ store, fence }?: {
     store?: EnvelopeStore;

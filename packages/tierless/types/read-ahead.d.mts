@@ -16,7 +16,7 @@ export interface RequestRecord {
     prompted?: true;
     hdr: number;
     ok: boolean;
-    /** Its answer is not worth sending early. */
+    /** Its answer is too large to be read ahead (isLarge). */
     large?: true;
     /** Parts of its address that earlier answers held: part -> [request n, place][]. */
     from?: Record<string, [number, string][]>;
@@ -30,15 +30,16 @@ export interface ReadRules {
     data: Record<string, string[]>;
     /** What to read after each kind of request on each kind of page. Without the page: on all others. */
     after: Record<string, string[]>;
-    /** For each kind of read, the other kinds of requests that come before it: when a page asked
-     *  for both, one of these had its answer by then, SHARE of the times or more. */
-    waits: Record<string, string[]>;
+    /** For each kind of read, the kinds of requests it does not wait for: in the tests they came
+     *  only after it, within EARLY_MS, or more than one time in five had no answer yet when it
+     *  was made. Any other request, also one the tests never saw near it, may change its answer. */
+    beside: Record<string, string[]>;
 }
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
- *  SHARE of the requests of that kind, seen on LOADS page loads or more, and did not pause
- *  before it each time. The search ends where the user acts or news comes in: a read after
- *  that has a reason of its own. It goes on past a write unless the read is one that waits
- *  for it. */
+ *  SHARE of the requests of that kind, seen on LOADS page loads or more. The search ends
+ *  where the user acts or news comes in: a read after that has a reason of its own. It goes on
+ *  past a write unless the read is one that waits for it. After a save the page may pause on
+ *  purpose, for an index to catch up: no rule if it did each time. */
 export declare function learnReads(records: RequestRecord[]): ReadRules;
 /** One page load: its requests go through `exec`. `changed` tells about a write that `exec`
  *  did not see. `done` hears how each early answer ended: how long the page waited for it, or
@@ -49,11 +50,11 @@ export type ReadAhead = (exec: Exec, peer: Peer, done?: (path: string, waited: n
 };
 /** Serve pages by the rules. Once a request of a page has its answer, the reads that follow
  *  it are made here, and once those have theirs, the reads that follow them. Each is held
- *  while a request is under way that comes before it.
+ *  while a request is under way that it waits for.
  *
  *  An answer can put reads out of date that began before it: all of them if it is to a write
  *  or to something the page had asked before, since then it looks for a change; else those
- *  that come after it. The page drops them when it gets that answer.
+ *  that wait for it. The page drops them when it gets that answer.
  *
  *  The page is sent three messages. "ahead": this read is being made; it goes out before the
  *  answer that would make the page ask for it, and says how much of the page's news the

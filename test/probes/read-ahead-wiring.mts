@@ -49,7 +49,7 @@ const PROGRAMS: Record<string, Step> = {
   upload: steps(() => ({ op: "resource", tier: "server", name: "http.post", args: ["/api/x", {}, { onUploadProgress: () => {} }] }), () => ({ op: "return", value: "ok" })),   // a callback can't cross: the page's own http makes this write
   main: steps(show("a page"), () => get("/api/x"), () => { notes.push("n"); return show("the notes")(); }, () => ({ op: "return", value: "ok" })),   // the server starts this one
 };
-const bundle = { PROGRAMS, __unwind: () => false } as never, readAhead = { data: {}, after: { "get /api/me": ["/api/notes"] }, waits: {} };
+const bundle = { PROGRAMS, __unwind: () => false } as never, readAhead = { data: {}, after: { "get /api/me": ["/api/notes"] }, beside: { "get /api/notes": ["get /api/x", "get /api/me"] } };
 const seen: ResourceRequest[] = [];
 /** A gateway of its own. */
 const gatewayFor = async (more: Partial<AttachOptions>, setup: object = {}): Promise<string> => {
@@ -68,10 +68,16 @@ check("one that records is", seen.at(-1)!.page === "/app/" && Object.hasOwn(WebS
 {
   const { document } = globalThis, { length } = seen;
   delete (globalThis as { document?: unknown }).document;
-  const worker = openSession({ url: await gatewayFor({ readAhead }) });
+  const worker = openSession({ url: await gatewayFor({ record: () => {} }) });
   await worker.hello; await worker.exec(get("/api/me"));
   check("a session without a page is left alone, too", seen.length === length + 1 && seen.at(-1)!.page === undefined, seen);
   worker.close(); globalThis.document = document;
+  const { addEventListener: listenTo } = g;
+  delete g.addEventListener;
+  const renderer = openSession({ url: await gatewayFor({ record: () => {} }) });   // a server that renders, with a stand-in for the document
+  await renderer.hello; await renderer.exec(get("/api/me"));
+  check("so is one in a process that has a document and no events", seen.at(-1)!.page === undefined, seen.at(-1));
+  renderer.close(); g.addEventListener = listenTo;
 }
 exec = await connect();
 const ask = async (name: string, path: string): Promise<{ notes: number }> => { const { body } = await exec(get(path, name)) as { body: { text?: string; notes: number } }; return body.text ? JSON.parse(body.text) as { notes: number } : body; };
@@ -135,7 +141,7 @@ const gateway = async (...args: string[]) => {
   const until = async (re: RegExp): Promise<RegExpMatchArray | null> => { for (let i = 0; i < 500 && code === undefined && !re.test(said); i++) await wait(10); return re.exec(said); };
   return { until, stop: () => { p.kill(); }, said: () => said, code: () => code };
 };
-for (const [what, text] of [["is empty", ""], ["is another file", '{"name":"app"}'], ["has a read that is no list", '{"data":{},"after":{"get /a":"/b"},"waits":{}}']] as const) {
+for (const [what, text] of [["is empty", ""], ["is another file", '{"name":"app"}'], ["has a read that is no list", '{"data":{},"after":{"get /a":"/b"},"beside":{}}']] as const) {
   writeFileSync(file, text);
   const gw = await gateway("--read-ahead", file);
   await gw.until(/-> /); gw.stop();
@@ -153,7 +159,7 @@ for (const [what, text] of [["is empty", ""], ["is another file", '{"name":"app"
   gw.stop();
 }
 {
-  writeFileSync(file, '{"data":{},"after":{},"waits":{}}');
+  writeFileSync(file, '{"data":{},"after":{},"beside":{}}');
   for (const [flag, says] of [["--read-ahead", "reading ahead by"], ["--record", "recording to"]] as const) {
     const gw = await gateway(flag, file); await gw.until(/-> .*\n/); gw.stop();
     check(`the start says so with ${flag}`, gw.said().includes(`(${says} ${file})`), gw.said());

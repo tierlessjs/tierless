@@ -181,6 +181,9 @@ check("…and the dead index entry stops attaching validators", again.status ===
   const third = ask("api.get");
   check("…whose end leaves the newer one to be joined", answers.length === 2, String(answers.length));
   answers[1](); await Promise.all([after, third]);
+  const early = held({ op: "res", tier: "server", name: "api.get", args: ["/big"], alone: true } as never), own = ask("api.get");
+  check("the page's own GET does not join one that the gateway makes ahead of it", answers.length === 4, String(answers.length));
+  answers[2](); answers[3](); await Promise.all([early, own]);
 
   hits = 0;
   await Promise.all([
