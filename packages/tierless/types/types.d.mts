@@ -59,8 +59,8 @@ export interface ResourceRequest {
      *  and gets a parsed body. An exec that does not understand the hint may ignore it. */
     raw?: boolean;
     /** Set on a request the page itself made, if the gateway records or reads ahead
-     *  (read-ahead.mts): the page's address when it asked, and how often by then the user had
-     *  acted or a message had come (news.mts). */
+     *  (read-ahead.mts): the page's address when it asked, and how much news (news.mts) it had
+     *  had by then. */
     page?: string;
     news?: number;
 }

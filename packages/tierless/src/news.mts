@@ -16,7 +16,7 @@ let watching = false;
 export function watch(): void {
   if (watching) return;
   watching = true;
-  for (const ev of ["pointerdown", "keydown", "input", "change"]) addEventListener(ev, news, { capture: true, passive: true });
+  for (const ev of ["pointerdown", "keydown", "input", "change", "click"]) addEventListener(ev, news, { capture: true, passive: true });
 
   // a listener of ours before the first one of the app
   const heard = (e: Event): void => { if (!onNews.has(e.currentTarget)) news(); };
@@ -24,10 +24,10 @@ export function watch(): void {
   const first = (target: EventTarget, type: string): void => { if (!/^(open|close|error)$/.test(type)) add.call(target, type, heard); };
   for (const proto of [WebSocket, EventSource, BroadcastChannel].flatMap((C) => (C ? [C.prototype as EventTarget] : []))) {
     proto.addEventListener = function (type: string, ...rest: [any, any?]) { first(this, type); add.call(this, type, ...rest); };
-    const on = Object.getOwnPropertyDescriptor(proto, "onmessage");  // a test's stand-in may have none
+    const on = Object.getOwnPropertyDescriptor(proto, "onmessage");  // a subclass that the app put in its place has none: see below
     if (on) Object.defineProperty(proto, "onmessage", { ...on, set(this: EventTarget, f: unknown) { first(this, "message"); on.set!.call(this, f); } });
   }
-  // and for listeners added before this ran: when they read the message. Messages inside the
+  // and for listeners we could not see being added: when they read the message. Messages inside the
   // page are no news: keycloak-js asks a frame of its own before every request
   const { get, ...rest } = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data")!;
   Object.defineProperty(MessageEvent.prototype, "data", { ...rest, get(this: MessageEvent) { if (!onNews.has(this.target) && /WebSocket|EventSource|BroadcastChannel/.test(Object.prototype.toString.call(this.target))) news(); return get!.call(this) as unknown; } });

@@ -798,8 +798,8 @@ function socketTap(record: IoRecord, upgrade: boolean, openedAt = -1): IoTap {
     if (!h) return;
     if (first) { first = false; record(opened, at, "open", "socket"); }
     if (h.kind === "request") {
-      const p = decodeMessage(msg).obj.payload as { type: string; get: [number, string][]; n: number };
-      if (p.type === "ahead") for (const [n, path] of p.get) ahead.set(n, `exec:api.get(${path.split("?")[0]})`);
+      const p = decodeMessage(msg).obj.payload as { type: string; n: number; path: string };
+      if (p.type === "ahead") ahead.set(p.n, `exec:api.get(${p.path.split("?")[0]})`);
       if (p.type === "early") { early.set(h.id, ahead.get(p.n)!); ahead.delete(p.n); }
     }
     const sent = h.kind === "reply" ? pending.get(h.id) : undefined;

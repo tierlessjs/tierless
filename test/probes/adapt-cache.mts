@@ -173,6 +173,15 @@ check("…and the dead index entry stops attaching validators", again.status ===
   await get("u=1"); await get("u=1");
   check("sequential GETs are not affected (that is the cache's job, not this)", hits === 2, String(hits));
 
+  const answers: (() => void)[] = [], held = coalesceGets(async (r) => (r.name === "api.get" ? new Promise((done) => { answers.push(() => { done({ status: 200 }); }); }) : { status: 201 }), ["/big"]);
+  const ask = (name: string): Promise<unknown> => held({ op: "res", tier: "server", name, args: ["/big"] } as never) as Promise<unknown>;
+  const before = ask("api.get"); await ask("api.post"); const after = ask("api.get");
+  check("a GET asked for after a write does not join one from before it", answers.length === 2, String(answers.length));
+  answers[0](); await before;
+  const third = ask("api.get");
+  check("…whose end leaves the newer one to be joined", answers.length === 2, String(answers.length));
+  answers[1](); await Promise.all([after, third]);
+
   hits = 0;
   await Promise.all([
     exec({ op: "res", tier: "server", name: "api.post", args: ["/big", { a: 1 }, { headers: { cookie: "u=1" } }] } as never),

@@ -212,6 +212,20 @@ const refused = collect(() => {
 });
 check("an upgrade the server refuses records nothing", refused.length === 0, refused);
 
+// --- an answer the gateway read ahead comes without a request; the page's reply says how long it had waited for it
+const fromServer = (id: number, payload: object): Buffer => wsMessage(Buffer.from(encodeMessage({ kind: "request", id, payload })), false, null, true);
+const early = (tap: IoTap, wrap: (b: Buffer) => Buffer): void => {
+  tap.down(wrap(wsMessage(hello, false, null, true)), T0 + 50);
+  [["/a?x=1", 40], ["/b", 0], ["/c", undefined]].forEach(([path, waited], n) => {
+    tap.down(wrap(fromServer(10 + n, { type: "ahead", n, path })), T0 + 100);
+    tap.down(wrap(fromServer(20 + n, { type: "early", n })), T0 + 200 + n * 100);
+    tap.up(wrap(wsMessage(Buffer.from(encodeMessage({ kind: "reply", id: 20 + n, payload: { type: "ok", waited } })), true, null, true)), T0 + 200 + n * 100);
+  });
+  tap.close(T0 + 9000);
+};
+const waits = [overH1(false, early), overH2(7, early, 16384)].map((ls) => ls.filter((l) => l.includes(" cross ")).join());
+check("the wait for an early answer counts, where the page waited", waits.every((l) => l === `${T0 + 160} ${T0 + 200} cross exec:api.get(/a)`), waits);
+
 rmSync(dir, { recursive: true });
 const { pass, fail } = counts();
 console.log(fail === 0 ? `OK — both crossing timers record the same intervals, each end from its own byte (${pass} checks)` : `FAIL (${pass} passed, ${fail} failed)`);

@@ -800,8 +800,7 @@ function socketTap(record, upgrade, openedAt = -1) {
         if (h.kind === "request") {
             const p = decodeMessage(msg).obj.payload;
             if (p.type === "ahead")
-                for (const [n, path] of p.get)
-                    ahead.set(n, `exec:api.get(${path.split("?")[0]})`);
+                ahead.set(p.n, `exec:api.get(${p.path.split("?")[0]})`);
             if (p.type === "early") {
                 early.set(h.id, ahead.get(p.n));
                 ahead.delete(p.n);

@@ -260,7 +260,7 @@ export function coalesceGets(inner: Exec, paths: Iterable<string>): Exec {
   const inflight = new Map<string, Promise<unknown>>();
   return async (req) => {
     const r = req as ResourceRequest;
-    if (r.name !== "api.get") return inner(req);                       // idempotent, body-less only
+    if (r.name !== "api.get") { try { return await inner(req); } finally { inflight.clear(); } }   // a read asked for after a write must not join one from before it
     const [path, , opts] = (r.args ?? []) as [unknown, unknown, { headers?: Record<string, string> }?];
     if (!allow.has(String(path).split("?")[0])) return inner(req);     // not a verified endpoint: never joined
     const h = opts?.headers ?? {};
@@ -274,7 +274,7 @@ export function coalesceGets(inner: Exec, paths: Iterable<string>): Exec {
     const p = Promise.resolve(inner(req));
     inflight.set(key, p);
     try { return { ...(await p as object) }; }
-    finally { inflight.delete(key); }                                  // leader clears the slot, success or failure
+    finally { if (inflight.get(key) === p) inflight.delete(key); }     // leader clears the slot, success or failure
   };
 }
 

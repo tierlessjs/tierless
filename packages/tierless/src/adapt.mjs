@@ -239,8 +239,14 @@ export function coalesceGets(inner, paths) {
     const inflight = new Map();
     return async (req) => {
         const r = req;
-        if (r.name !== "api.get")
-            return inner(req); // idempotent, body-less only
+        if (r.name !== "api.get") {
+            try {
+                return await inner(req);
+            }
+            finally {
+                inflight.clear();
+            }
+        } // a read asked for after a write must not join one from before it
         const [path, , opts] = (r.args ?? []);
         if (!allow.has(String(path).split("?")[0]))
             return inner(req); // not a verified endpoint: never joined
@@ -259,7 +265,8 @@ export function coalesceGets(inner, paths) {
             return { ...await p };
         }
         finally {
-            inflight.delete(key);
+            if (inflight.get(key) === p)
+                inflight.delete(key);
         } // leader clears the slot, success or failure
     };
 }

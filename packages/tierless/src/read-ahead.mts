@@ -11,9 +11,9 @@
 // Nothing here is set per app. A wrong or outdated rule costs an unused read. It can't give
 // the page another request's answer: an early answer is used once, for the exact address,
 // with the same headers. It can be older than the page's own read would have been, by
-// EARLY_MS or so, so what may have made a difference drops it: a write, once it is answered,
-// something the user does, news from the server or another tab (news.mts), and a request
-// that comes before it by what the tests showed (`waits`).
+// EARLY_MS or so, and what may have made a difference drops it: the page has the answer to a
+// write, to something it had asked before, or to a request that comes before that read in the
+// tests; the user does something; or there is news from the server or another tab (news.mts).
 import { AUTH_FIELD, SESSION_AUTH_HEADER, applyRotation, cookieId, sameLogin } from "./adapt-session-auth.mjs";
 import { execReply } from "./host.mjs";
 import { onNews, watch } from "./news.mjs";
@@ -29,11 +29,13 @@ const SHARE = 0.8, LOADS = 3;
 /** A read follows a request if the page makes it within this time of the answer, in ms. One
  *  that comes later waits for something else: a timer, or an index that has to catch up. */
 const SOON = 500;
-/** After a write at least one of them has to come within this time: a page that always waits
- *  longer may do so on purpose. */
+/** What a page asks for within this time of an answer, in ms, it asks for at once. */
 const AT_ONCE = 100;
 /** After this many reads in a row that no page had a use for, a rule rests. */
 const ENOUGH = 10;
+/** One page gets this many reads of a kind before it asks for one. It may be polling, or
+ *  going through a list. */
+const TRIES = 5;
 
 type Headers = Record<string, string>;
 type Envelope = { status?: number; headers?: Headers; body?: unknown } & Record<string, unknown>;
@@ -86,7 +88,7 @@ const isId = (v: string): boolean => isSure(v) || (v.length >= 10 && /\d/.test(v
 /** A query value with an id or a date of the test run's own in it. A number of up to 5 digits
  *  may as well be a page size. */
 const isOwn = (v: string): boolean => v.split(/%[0-9a-f]{2}|[^\w-]/i).some((w) => w.length > 5 && (isId(w) || /^\d{4}-\d\d-\d\d/.test(w)));
-/** Numbers in these are never ids. */
+/** A number of up to 5 digits in these is a size, not an id. */
 const PAGING = /^\?\$?(limit|offset|page|per_?page|page_?(size|number)|size|skip|take|top|first|last|max|start|count)$/i;
 /** Names for requests and pages that leave out the data they are about: what kind of request
  *  it is, `get /projects/ * /builds?page` without the spaces, and what kind of page, ` @/app#/projects/ *`. */
@@ -112,7 +114,7 @@ function around(a: Address, page: string): Map<string, string> {
 
 /** Fill a rule's address in: `{place}` stands for the value there. Null if there is none, or
  *  one that would make it another address: links can hold `..` or `&`. */
-const PLACES = /\{((?:page|request|answer) [^}]+)\}/g;
+const PLACES = /\{((?:page|request|answer) [^}]*)\}/g;
 const fill = (get: string, value: (place: string) => string | undefined): string | null => {
   let whole = true;
   const address = get.replace(PLACES, (_, place: string) => { const v = value(place); whole &&= v !== undefined && !/[/\\?#&\s]|^(\.|%2e){1,2}$/i.test(v); return v ?? ""; });
@@ -128,7 +130,7 @@ const asPart = (v: unknown): string | undefined => { try { return (typeof v === 
 const valueAt = (env: Envelope, body: unknown, at: string): string | undefined => {
   if (at === "@location") return created(env);
   let v = body;
-  for (const [, i, k] of at.matchAll(/\[(\d+)\]|([^.[\]]+)/g)) v = (v as Record<string, unknown> | null | undefined)?.[i ?? k];
+  for (const [k] of at.matchAll(/[^.[\]]+/g)) v = (v as Record<string, unknown> | null | undefined)?.[k];
   return asPart(v);
 };
 /** All of them, turned round: value -> places. Of a list only the first item: which other one
@@ -157,7 +159,7 @@ export interface RequestRecord {
   /** When it came and how long the backend took, in ms. */
   at: number; ms: number;
   name: string; path: string; page: string;
-  /** The user acted, or news came from the server or another tab, since the request before. */
+  /** The page had news (news.mts) since the request before: the user acted, or a message came. */
   prompted?: true;
   hdr: number; ok: boolean;
   /** Its answer is not worth sending early. */
@@ -201,11 +203,10 @@ export function recordRequests(exec: Exec, sink: (r: RequestRecord) => void): Ex
 export interface ReadRules {
   /** The beginnings of addresses after which data comes, and the words that are no data there. */
   data: Record<string, string[]>;
-  /** What to read after each kind of request on each kind of page. Without the page: on
-   *  pages the test run saw too little of. */
+  /** What to read after each kind of request on each kind of page. Without the page: on all others. */
   after: Record<string, string[]>;
   /** For each kind of read, the kinds of requests that come before it: when a page asked for
-   *  both, that one had its answer by then, SHARE of the times or more. */
+   *  both, one of these had its answer by then, SHARE of the times or more. */
   waits: Record<string, string[]>;
 }
 
@@ -214,9 +215,10 @@ interface Follower { t: RequestRecord; b: RequestRecord }
 const loadsOf = (all: RequestRecord[]): number => new Set(all.map((r) => r.s)).size;
 
 /** Learn which reads follow which. A rule is kept if the page made exactly that read after
- *  SHARE of the requests of that kind, seen on LOADS page loads or more. The search ends
- *  where the user acts or news comes in: a read after that has a reason of its own. It goes
- *  on past a write unless the read is one that waits for it. */
+ *  SHARE of the requests of that kind, seen on LOADS page loads or more, and did not pause
+ *  before it each time. The search ends where the user acts or news comes in: a read after
+ *  that has a reason of its own. It goes on past a write unless the read is one that waits
+ *  for it. */
 export function learnReads(records: RequestRecord[]): ReadRules {
   const pageLoads = [...groupBy(records, (r) => r.s).values()];
   for (const load of pageLoads) load.sort((a, b) => a.n - b.n);
@@ -226,21 +228,23 @@ export function learnReads(records: RequestRecord[]): ReadRules {
   dataPlaces("#", records.map((r) => ({ r, segs: parse(cut(r.page, "#")[1]).segs })), data);
   operations(records, data);
   const names = namer(data), kinds = new Map(records.map((r) => [r, names.kind(r.name, r.path)])), kind = (r: RequestRecord): string => kinds.get(r)!;
-  const large = new Set(records.filter((r) => r.large).map(kind)), first = alwaysFirst(pageLoads, kind);
+  const large = new Set(records.filter((r) => r.large).map(kind)), { first, paused } = before(pageLoads, kind);
 
-  const seen = new Map<string, { t: RequestRecord; followers: Follower[] }[]>();
+  const seen = new Map<string, { t: RequestRecord; followers: Follower[]; cut?: string }[]>();
   for (const load of pageLoads) {
     let hdr: number | undefined;                                  // what this page's reads carry
     load.forEach((t, i) => {
       if (isRead(t.name)) hdr = t.hdr;
       if (!t.ok) return;
       const answered = t.at + t.ms, followers: Follower[] = [], wrote: string[] = [];
+      let cut: string | undefined;                                // the kind of a read that came at once, but after the test had clicked: no telling which it followed
       for (const b of load.slice(i + 1)) {
+        if (b.prompted && b.at >= answered - 1 && b.at <= answered + AT_ONCE) cut = kind(b);
         if (b.prompted || (b.path === t.path && b.name === t.name) || b.at > answered + SOON) break;
         if (isWrite(b.name)) wrote.push(kind(b));
-        else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && !wrote.some((w) => first.get(kind(b))?.has(w)) && !followers.some((x) => x.b.path === b.path)) followers.push({ t, b });
+        else if (b.ok && b.hdr === hdr && b.at >= answered - 1 && !large.has(kind(b)) && !wrote.some((w) => first.get(kind(b))!.has(w)) && !followers.some((x) => x.b.path === b.path)) followers.push({ t, b });
       }
-      for (const k of [kind(t), kind(t) + names.on(t.page)]) put(seen, k, { t, followers });
+      for (const k of [kind(t), kind(t) + names.on(t.page)]) put(seen, k, { t, followers, cut });
     });
   }
   const after: ReadRules["after"] = {}, waits: ReadRules["waits"] = {};
@@ -252,11 +256,11 @@ export function learnReads(records: RequestRecord[]): ReadRules {
       let rest = reads;
       while (rest.length) {
         const { get, explained } = commonAddress(k, rest, copied), needs = [...get.matchAll(PLACES)].flatMap(([, at]) => (at.startsWith("answer ") ? [at.slice(7)] : []));
-        const could = all.filter((x) => needs.every((at) => x.t.has?.includes(at)));   // an answer without the value names nothing to read
-        const gaps = explained.map((x) => x.b.at - x.t.at - x.t.ms);
-        if (loadsOf(explained.map((x) => x.t)) < LOADS || explained.length < SHARE * could.length || (isWrite(all[0].t.name) && gaps.every((ms) => ms > AT_ONCE))) break;
-        found.push({ get, ms: gaps.reduce((sum, ms) => sum + ms, 0) / gaps.length });
-        waits[k] = [...first.get(k) ?? []];
+        const could = all.filter((x) => x.cut !== k && needs.every((at) => x.t.has?.includes(at)));   // an answer without the value names nothing to read
+        if (loadsOf(explained.map((x) => x.t)) < LOADS || explained.length < SHARE * could.length || explained.every((x) => paused.has(x.b))) break;
+        const gaps = explained.map((x) => x.b.at - x.t.at - x.t.ms).sort((a, b) => a - b);
+        found.push({ get, ms: gaps[gaps.length >> 1] });
+        waits[k] = [...first.get(k)!];
         const done = new Set(explained);
         rest = rest.filter((x) => !done.has(x));
       }
@@ -277,7 +281,7 @@ function dataPlaces(start: string, rows: { r: RequestRecord; segs: string[] }[],
   const id = words.filter(isId).length * 2 >= by.size ? isId : isSure;
   if (words.some(id)) {
     words = data[start + "/"] = words.filter((v) => !id(v) && (v === "" || loadsOf(by.get(v)!.map((x) => x.r)) >= LOADS));
-    dataPlaces(start + "/*", rows.filter(({ segs }) => d < segs.length && !words.includes(segs[d])), data, d + 1);
+    dataPlaces(start + "/*", rows.filter(({ segs }) => !words.includes(segs[d])), data, d + 1);
   }
   for (const w of words) dataPlaces(start + "/" + w, by.get(w)!, data, d + 1);
 }
@@ -292,28 +296,34 @@ function operations(records: RequestRecord[], data: ReadRules["data"]): void {
   }
 }
 
-/** For each kind of read, the kinds of requests that had been answered in at least SHARE
- *  of the times a page had asked for one shortly before. */
-function alwaysFirst(pageLoads: RequestRecord[][], kind: (r: RequestRecord) => string): Map<string, Set<string>> {
-  const times = new Map<string, Map<string, boolean[]>>();         // had it been answered, each time
+/** What came before each read, since the user acted or news came in. `first`: for each kind
+ *  of read, the kinds of requests of which one had just been answered, SHARE of the times.
+ *  `paused`: the reads a page made after the user had it write something, when nothing had
+ *  come in for longer than AT_ONCE. It may wait on purpose, for an index to catch up. */
+function before(pageLoads: RequestRecord[][], kind: (r: RequestRecord) => string): { first: Map<string, Set<string>>; paused: Set<RequestRecord> } {
+  const times = new Map<string, Map<string, boolean[]>>(), paused = new Set<RequestRecord>();   // times: had one its answer, each time
   for (const load of pageLoads) load.forEach((b, i) => {
     if (!isRead(b.name)) return;
-    const before = new Map<string, boolean>();                    // kind -> every one of them had its answer
-    for (let j = i - 1; j >= 0 && !load[j + 1].prompted; j--) {
-      const x = load[j], since = b.at - x.at - x.ms;
-      if (since < EARLY_MS) before.set(kind(x), (before.get(kind(x)) ?? true) && since >= -1);
+    const had = new Map<string, boolean>();                       // by kind: one of them its answer
+    let quiet = Infinity, wrote = false, j = i - 1;
+    for (; j >= 0 && !load[j + 1].prompted; j--) {
+      const x = load[j], since = b.at - x.at - x.ms, answered = since >= -1;
+      if (answered) quiet = Math.min(quiet, since);
+      wrote ||= isWrite(x.name);
+      if (since < EARLY_MS) had.set(kind(x), answered || !!had.get(kind(x)));
     }
+    if (wrote && quiet > AT_ONCE && load[j + 1].prompted) paused.add(b);
     if (!times.has(kind(b))) times.set(kind(b), new Map());
-    for (const [k, was] of before) put(times.get(kind(b))!, k, was);
+    for (const [k, was] of had) put(times.get(kind(b))!, k, was);
   });
-  return new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, was]) => was.filter(Boolean).length >= SHARE * was.length).map(([k]) => k))]));
+  return { first: new Map([...times].map(([b, of]) => [b, new Set([...of].filter(([, was]) => was.filter(Boolean).length >= SHARE * was.length).map(([k]) => k))])), paused };
 }
 
 /** The address that explains most of these followers, all of one kind. Each of its parts is
  *  a constant, or copied from the request they follow, from the page's address or from the
- *  answer. An id can also be copied into a longer part: `?at=%2Fpart%2F{page 3}`. An id of
- *  the test run's own is no constant: one where the kind has data, one in a query, or a
- *  number where an address found before (`copied`) has a copy. */
+ *  answer. An id in one of the two addresses can also be copied into a longer part:
+ *  `?at=%2Fpart%2F{page 3}`. An id of the test run's own is no constant: one where the kind
+ *  has data, one in a query, or a number where an address found before (`copied`) has a copy. */
 function commonAddress(kind: string, followers: Follower[], copied: Set<string>): { get: string; explained: Follower[] } {
   let explained = followers;
   const shape = parse(followers[0].b.path), chosen = new Map<string, string>(), segs = kind.split("?")[0].split("/");
@@ -328,11 +338,11 @@ function commonAddress(kind: string, followers: Follower[], copied: Set<string>)
         else if (inside !== v) { from.add(inside); data = true; }
       }
       for (const [n, at] of x.b.from?.[part] ?? []) if (n === x.t.n) from.add(`{answer ${at}}`);
-      data ||= isId(v);
+      data ||= isId(v) || isOwn(v);
       for (const s of from) put(votes, s, x);
     }
-    // most votes; if equal, ids are copied and anything else is a constant
-    const unlikely = (s: string): number => (isCopy(s) === (data && !PAGING.test(part)) ? 0 : 1);
+    // most votes; if equal, the id of what was just created, then a copy for an id or a date, and a constant for anything else
+    const unlikely = (s: string): number => (s === "{answer @location}" ? 0 : isCopy(s) === (data && !PAGING.test(part)) ? 1 : 2);
     const [best, by] = [...votes].sort((a, b) => b[1].length - a[1].length || unlikely(a[0]) - unlikely(b[0]))[0] ?? ["", []];
     if (isCopy(best)) copied.add(part);
     chosen.set(part, best);
@@ -353,89 +363,103 @@ export type ReadAhead = (exec: Exec, peer: Peer, done?: (path: string, waited: n
  *  it are made here, and once those have theirs, the reads that follow them. Each is held
  *  while a request is under way that comes before it.
  *
- *  The page gets three messages. "ahead": these reads are being made; it goes out before the
- *  answers that would make the page ask for them, and says how much of the page's news the
- *  gateway knew of. "early": the answer to one, or null if there is none. "late": something
- *  was written, or the page asked for something that comes before a read made already, so
- *  nothing announced so far may answer a new request. */
+ *  An answer can put reads out of date that began before it: all of them if it is to a write
+ *  or to something the page had asked before, since then it looks for a change; else those
+ *  that come after it. The page drops them when it gets that answer.
+ *
+ *  The page is sent three messages. "ahead": this read is being made; it goes out before the
+ *  answer that would make the page ask for it, and says how much of the page's news the
+ *  gateway knew of. "early": its answer, or null if there is none, and the reads this answer
+ *  puts out of date. "late": these reads are out of date. */
 export function readAhead(rules: ReadRules): ReadAhead {
-  /** `above`: the kinds of early reads that led to it. `chain`: every address read because of one request. */
-  interface Request { path: string; kind: string; page: string; tier: string; above: string[]; chain: Set<string> }
-  interface Read extends Request { rule: string }
+  /** `change`: a write, or a read the page had an answer to before. `above`: the kinds of
+   *  early reads that led to it. `chain`: every address read because of one request. */
+  interface Request { path: string; kind: string; change: boolean; page: string; tier: string; above: string[]; chain: Set<string> }
+  interface Read extends Request { n: number; rule: string }
   const { kind: kindOf, on } = namer(rules.data);
-  const tooLarge = new Set<string>();                                // kinds of reads whose answer was too large once
+  const ruleAfter = (kind: string, page: string): string => { const here = kind + on(page); return here in rules.after ? here : kind; };
   /** By rule: how many of its reads in a row, for any page, were of no use. That happens where
-   *  a page has other rights than the tests' user, or where the app has changed. */
+   *  a page has other rights than the tests' user, or where the app has changed. From ENOUGH
+   *  on it counts how often the rule came up, and one read in ENOUGH is made. */
   const idle = new Map<string, number>();
+  const useless = ({ rule }: Read): void => { const n = idle.get(rule) ?? 0; if (n < ENOUGH) idle.set(rule, n + 1); };
+  const rests = (rule: string): boolean => { const n = idle.get(rule) ?? 0; if (n < ENOUGH) return false; idle.set(rule, n + 1); return (n + 1) % ENOUGH > 0; };
 
   return (exec, peer, done) => {
-    const busy = new Map<string, number>();                            // kinds of requests under way
-    const count = (kind: string, by: number): void => { busy.set(kind, (busy.get(kind) ?? 0) + by); };
-    const asking = new Set<string>(), unasked = new Set<string>();      // paths: the page is asking for it itself; it was read ahead and the page has not asked since
-    const resting = new Map<string, string>();                          // rule -> the last read it would have made
-    const out = new Map<number, Read>();                               // announced, and not used or dropped yet
-    let held: Read[] = [], last = 0, news = 0, headers: Headers | undefined;   // headers: what the page's reads carry
-    const send = (msg: object, bin?: Uint8Array): Promise<{ waited?: number } | undefined> => peer.request(msg, bin).then((r) => r.obj as object, () => undefined);   // undefined: the page is gone
-    /** Drop them all. What was read too early may be read again. */
-    const changed = (): void => { if (!out.size) return; for (const r of out.values()) unasked.delete(r.path); out.clear(); void send({ type: "late" }); };
+    const busy = new Set<Request>();                                   // under way: the page's own, and those made here
+    const out = new Set<Read>();                                       // read ahead, and not used or dropped yet
+    const had = new Set<string>();                                     // paths the page has had an answer to
+    const tries = new Map<string, number>();                           // by kind: reads made here since the page last asked for one
+    let held: Read[] = [], last = 0, news = 0, headers: Headers | undefined, cookie: string | undefined;   // headers: what the page's last read carried
+    const send = (msg: object, bin?: Uint8Array): Promise<{ waited?: number } | undefined> => peer.request(msg, bin).then((r) => r.obj as object, () => undefined);
+    const outdated = (x: Request): Read[] => [...out].filter((r) => r !== x && (x.change || r.path === x.path || rules.waits[r.kind]?.includes(x.kind)));
+    /** They may be read again. */
+    const drop = (old: Read[]): void => { if (!old.length) return; for (const r of old) { useless(r); out.delete(r); busy.delete(r); } void send({ type: "late", old: old.map((r) => r.n) }); };
+    const changed = (): void => { drop([...out]); };
+    /** Any answer may renew the cookie. */
+    const call = async (req: ResourceRequest): Promise<Envelope> => { const env = await exec(req) as Envelope; cookie = (env?.[AUTH_FIELD] as { blob: string } | undefined)?.blob ?? cookie; return env; };
 
     /** A request has its answer: hold the reads that follow it, and make those with nothing left to wait for. */
-    const answered = (name: string, { path, kind, page, tier, above, chain }: Request, env: Envelope | null): void => {
+    const answered = ({ path, kind, page, tier, above, chain }: Request, env: Envelope | null): void => {
       if (peer.closed()) return;
-      const renewed = env?.[AUTH_FIELD] as { blob: string } | undefined;
-      if (renewed && headers) headers = { ...headers, [SESSION_AUTH_HEADER]: renewed.blob };
-      const here = kind + on(page), after = here in rules.after ? here : kind, reads = (headers && isOk(env) && rules.after[after]) || [];
-      const values = around(parse(path), page);
-      const body = reads.some((r) => r.includes("{answer ")) ? bodyOf(env!) : undefined;
+      const after = ruleAfter(kind, page), reads = (headers && isOk(env) && rules.after[after]) || [];
+      const values = around(parse(path), page), body = reads.some((r) => r.includes("{answer ")) ? bodyOf(env!) : undefined;
+      const fresh: Read[] = [];
       for (const get of reads) {
         const p = fill(get, (at) => (at.startsWith("answer ") ? valueAt(env!, body, at.slice(7)) : values.get(at)));
-        if (p === null || chain.has(p) || chain.size > MOST || asking.has(p) || unasked.has(p) || held.some((r) => r.path === p)) continue;
+        if (p === null || chain.has(p) || chain.size > MOST || [...held, ...fresh, ...out, ...busy].some((r) => r.path === p)) continue;
         const k = kindOf("api.get", p), rule = after + " > " + get;
-        if (above.includes(k) || tooLarge.has(k)) continue;
-        if (idle.get(rule)! >= ENOUGH) { resting.set(rule, p); continue; }
+        if (above.includes(k) || tries.get(k)! >= TRIES || rests(rule)) continue;
         chain.add(p);
-        held.push({ path: p, kind: k, page, tier, above: [...above, k], chain, rule });
+        fresh.push({ n: ++last, path: p, kind: k, change: had.has(p), page, tier, above: [...above, k], chain, rule });
       }
-      const go: [number, Read][] = [];
-      held = held.filter((r) => {
-        if (rules.waits[r.kind]?.some((k) => busy.get(k))) return true;
-        go.push([++last, r]); count(r.kind, 1); out.set(last, r); unasked.add(r.path);
+      held = [...held, ...fresh].filter((r) => {
+        if ([...busy, ...(fresh.includes(r) ? [] : fresh)].some((x) => rules.waits[r.kind]?.includes(x.kind))) return true;
+        busy.add(r); out.add(r); tries.set(r.kind, (tries.get(r.kind) ?? 0) + 1);
+        void send({ type: "ahead", n: r.n, path: r.path, hdr: headerHash(headers!), who: cookieId(cookie), news });
+        void make(r);
         return false;
       });
-      if (!go.length) return;
-      void send({ type: "ahead", news, hdr: headerHash(headers!), who: cookieId(headers![SESSION_AUTH_HEADER]), get: go.map(([n, r]) => [n, r.path]) });
-      for (const [n, r] of go) void make(n, r);
     };
-    const make = async (n: number, r: Read): Promise<void> => {
-      let env: Envelope | null = null;
-      try { env = await exec({ op: "resource", tier: r.tier, name: "api.get", args: [r.path, undefined, { headers }], raw: true }) as Envelope; } catch { /* the page asks itself */ }
-      if (env && isLarge(env)) tooLarge.add(r.kind);
-      count(r.kind, -1);
-      answered("api.get", r, env);
-      const { obj, bin } = env ? execReply(env) : { obj: null, bin: undefined };
-      const reply = await send({ type: "early", n, reply: obj }, bin), waited = isOk(env) ? reply?.waited : undefined;
-      out.delete(n);
-      if (reply?.waited !== undefined) unasked.delete(r.path);
-      if (waited !== undefined) idle.delete(r.rule); else if (reply) idle.set(r.rule, (idle.get(r.rule) ?? 0) + 1);
-      done?.(r.path, waited);
+    const make = async (r: Read): Promise<void> => {
+      let env: Envelope | null = null, early: ReturnType<typeof execReply> | undefined;
+      try { env = await call({ op: "resource", tier: r.tier, name: "api.get", args: [r.path, undefined, { headers: { ...headers, ...(cookie ? { [SESSION_AUTH_HEADER]: cookie } : {}) } }], raw: true }); early = execReply(env); } catch { env = null; }
+      busy.delete(r);
+      const old = outdated(r).map((x) => x.n), none = { type: "early", n: r.n, reply: null, old: [] };   // none: the page asks itself, since it failed or can't be sent
+      answered(r, out.has(r) ? env : null);                            // one that was dropped starts nothing
+      const reply = await send({ ...none, reply: early?.obj ?? null, old }, early?.bin) ?? await send(none);
+      const used = reply?.waited !== undefined && isOk(env) && !isLarge(env);
+      if (reply?.waited !== undefined) tries.delete(r.kind);
+      if (used) { had.add(r.path); idle.delete(r.rule); } else if (reply && out.has(r)) useless(r);
+      out.delete(r);
+      done?.(r.path, used ? reply.waited : undefined);
     };
 
     return { changed, exec: async (req) => {
-      if (req.news !== undefined && req.news !== news) { news = req.news; held = []; }
+      news = req.news ?? news;
       if (req.page === undefined || !REST.test(req.name)) { try { return await exec(req); } finally { if (isWrite(req.name)) changed(); } }
-      const path = String(req.args[0]), kind = kindOf(req.name, path);
-      if (isRead(req.name)) headers = Object.fromEntries(Object.entries(headersOf(req.args)).filter(([k, v]) => typeof v === "string" && !/^if-none-match$/i.test(k)));
-      held = held.filter((r) => r.path !== path);
-      if (isRead(req.name)) unasked.delete(path);
-      if ([...out.values()].some((r) => rules.waits[r.kind]?.includes(kind))) changed();   // it comes before that read
-      asking.add(path); count(kind, 1);
+      const path = String(req.args[0]), kind = kindOf(req.name, path), read = isRead(req.name), { "if-none-match": tag, ...sent } = headersOf(req.args);
+      // The page has a copy and asks whether it is still right. If the next reads need a value
+      // from it, the whole answer is fetched and compared here.
+      const whole = tag !== undefined && rules.after[ruleAfter(kind, req.page)]?.some((get) => get.includes("{answer "));
+      cookie = sent[SESSION_AUTH_HEADER];
+      if (read) {
+        headers = Object.fromEntries(Object.entries(sent).filter(([k, v]) => typeof v === "string" && k !== SESSION_AUTH_HEADER && !/^if-none-match$/i.test(k)));
+        held = held.filter((r) => r.path !== path);
+        if (had.size > 1000) had.clear();
+        tries.delete(kind);
+      }
+      const r: Request = { path, kind, change: !read || had.has(path), page: req.page, tier: req.tier, above: [], chain: new Set([read ? path : ""]) };
+      busy.add(r);
       let env: Envelope | null = null;
-      try { return env = await exec(req) as Envelope; }
-      finally {
-        asking.delete(path); count(kind, -1);
-        if (isWrite(req.name)) changed();
-        else if (isOk(env)) for (const [rule, p] of resting) if (p === path) idle.delete(rule);   // there is a use for it again
-        answered(req.name, { path, kind, page: req.page, tier: req.tier, above: [], chain: new Set(isRead(req.name) ? [path] : []) }, env);
+      try {
+        env = await call(whole ? { ...req, args: [path, req.args[1], { ...req.args[2] as object, headers: sent }] } : req);
+        return whole && env.headers?.etag === tag ? { ...env, status: 304, body: "" } : env;
+      } finally {
+        busy.delete(r);
+        if (read) had.add(path);
+        drop(outdated(r));
+        answered(r, env);
       }
     } };
   };
@@ -449,44 +473,44 @@ type Reply = { obj: any; bin: Uint8Array | null };
  *  `ask` is called for each request: `from` is what the gateway wants to know about it,
  *  `answer` the early answer, if there is one; null means the page asks. */
 export function earlyAnswers(peer: Peer, socket: { addEventListener(type: "close", cb: () => void): void }): { ask(req: ResourceRequest): { from: { page: string; news: number }; answer?: Promise<Reply | null> } } {
-  interface Early { path: string; hdr: number; who: string; at: number; answer: Promise<Reply | null>; arrive(r: Reply | null): void; asked?: number; ended: Promise<void>; end(): void }
+  /** `at`: when the answer came. `old`: the reads it puts out of date. */
+  interface Early { n: number; path: string; hdr: number; who: string; answer: Promise<Reply | null>; arrive(r: Reply | null): void; at?: number; old: number[]; asked?: number; ended: Promise<void>; end(): void }
   const coming = new Map<number, Early>();                         // announced, not here yet
   const free = new Map<string, Early>();                           // by path: the page may still ask for it
   const end = (e: Early): void => { if (free.get(e.path) === e) free.delete(e.path); e.end(); };
-  const late = (): void => { for (const e of [...free.values()]) end(e); };
+  const late = (old?: number[]): void => { for (const e of free.values()) if (!old || old.includes(e.n)) end(e); };
   let news = 0;
   onNews.set(socket, () => { news++; late(); });
   watch();
-  socket.addEventListener("close", () => { onNews.delete(socket); for (const e of coming.values()) e.arrive(null); });
+  socket.addEventListener("close", () => { onNews.delete(socket); late(); for (const e of coming.values()) e.arrive(null); });
 
-  peer.on("late", () => { late(); return { obj: { type: "ok" } }; });
-  peer.on("ahead", ({ news: known, hdr, who, get }: { news: number; hdr: number; who: string; get: [number, string][] }) => {
-    for (const [n, path] of get) {
-      let arrive!: Early["arrive"], ended!: Early["end"];
-      const e: Early = { path, hdr, who, at: performance.now(), answer: new Promise((r) => { arrive = r; }), arrive: (r) => { arrive(r); }, ended: new Promise((r) => { ended = r; }), end: () => { ended(); } };
-      coming.set(n, e); free.set(path, e);
-      setTimeout(() => { end(e); }, EARLY_MS);
-    }
-    if (known !== news) late();                                    // these reads may have begun before the last of it
+  peer.on("late", ({ old }: { old: number[] }) => { late(old); return { obj: { type: "ok" } }; });
+  peer.on("ahead", ({ n, path, hdr, who, news: known }: { n: number; path: string; hdr: number; who: string; news: number }) => {
+    let arrive!: Early["arrive"], over!: Early["end"];
+    const e: Early = { n, path, hdr, who, old: [], answer: new Promise((r) => { arrive = r; }), arrive, ended: new Promise((r) => { over = r; }), end: over };
+    coming.set(n, e); free.set(path, e);
+    if (known !== news) end(e);                                    // it may have begun before the last of it
     return { obj: { type: "ok" } };
   });
-  peer.on("early", async ({ n, reply }: { n: number; reply: any }, bin) => {
-    const e = coming.get(n)!, at = performance.now();
+  peer.on("early", async ({ n, reply, old }: { n: number; reply: any; old: number[] }, bin) => {
+    const e = coming.get(n)!, at = e.at = Date.now();                // unlike performance.now it goes on while the computer sleeps
     coming.delete(n);
+    e.old = old;
+    setTimeout(() => { end(e); }, EARLY_MS);
     if (reply) await applyRotation(reply.value as object, e.who); // a renewed cookie counts even if the answer is never used
     const status = (reply?.value as Envelope | undefined)?.status ?? 0;
-    e.arrive(!reply || (status >= 400 && status < 500) ? null : { obj: reply, bin });   // 4xx: it may have been too early to ask
+    e.arrive(!reply || (status >= 400 && status < 500) || status === 503 ? null : { obj: reply, bin });   // it may have been too early to ask, or too much at once
     await e.ended;
-    return { obj: { type: "ok", ...(e.asked === undefined ? {} : { waited: Math.max(0, Math.round(at - e.asked)) }) } };
+    return { obj: { type: "ok", ...(e.asked === undefined ? {} : { waited: Math.max(0, at - e.asked) }) } };
   });
   return {
     ask(req) {
       const from = { page: location.pathname + location.search + (/^#!?\//.test(location.hash) ? location.hash : ""), news };
       const e = isRead(req.name) ? free.get(String(req.args[0])) : undefined;
-      if (!e || performance.now() - e.at > EARLY_MS || e.hdr !== headerHash(headersOf(req.args)) || !sameLogin(e.who)) return { from };
-      e.asked = performance.now();
+      if (!e || Date.now() - (e.at ?? Infinity) > EARLY_MS || e.hdr !== headerHash(headersOf(req.args)) || !sameLogin(e.who)) return { from };
+      e.asked = Date.now();
       end(e);
-      return { from, answer: e.answer };
+      return { from, answer: e.answer.then((r) => { if (r) late(e.old); return r; }) };
     },
   };
 }

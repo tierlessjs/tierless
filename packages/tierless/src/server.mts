@@ -175,7 +175,11 @@ async function serveSessionOn(peer: Peer, req: IncomingMessage, cfg: Pick<Attach
     return hosts.get(id)!;
   };
   answerWith(peer, hostFor);                                        // browser-started sessions (actions) + bounces
-  if (entry) { const value = await (await hostFor("")).run(peer, entry, args); if (onDone) onDone(value); }   // full-tierless mode: the server starts the session
+  if (entry) {                                                      // full-tierless mode: the server starts the session
+    const told: Peer = { ...peer, request: (...a) => { ahead?.changed(); return peer.request(...a); } };   // this run may have written, too
+    const value = await (await hostFor("")).run(told, entry, args);
+    if (onDone) onDone(value);
+  }
 }
 
 // TIERLESS_WIRE_LOG=<file>: per-message wire anatomy, appended as JSON lines

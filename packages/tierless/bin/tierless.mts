@@ -472,9 +472,9 @@ if (cmd === "build") {
   const { learnReads } = await import("tierless/read-ahead");
   const records = readFileSync(record, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as RequestRecord);
   if (!records.length) die(`tierless learn: ${record} holds no requests. Did the tests' pages reach the gateway that wrote it, and are they built with this version of Tierless?`);
-  const rules = learnReads(records);
+  const rules = learnReads(records), reads = new Set(Object.values(rules.after).flat()), kinds = new Set(Object.keys(rules.after).map((k) => k.split(" @")[0]));
   writeFileSync(out, JSON.stringify(rules, null, 1) + "\n");
-  console.log(`${records.length} requests on ${new Set(records.map((r) => r.s)).size} page loads, ${records.filter((r) => r.prompted).length} after a user action or news: ${Object.values(rules.after).flat().length} reads to make after ${Object.keys(rules.after).length} kinds of request, written to ${out}`);
+  console.log(`${records.length} requests on ${new Set(records.map((r) => r.s)).size} page loads, ${records.filter((r) => r.prompted).length} after a user action or news: ${reads.size} reads to make after ${kinds.size} kinds of request, written to ${out}`);
 } else if (cmd === "api") {
   const [file] = rest;
   if (!file) die(usage);
