@@ -1,0 +1,53 @@
+{"id":"pages/pui_build.spec.ts:18 › Build - Index","status":"passed","retry":0,"durationMs":5461,"startMs":1798400231720,"ioWaitMs":2785}
+{"id":"pages/pui_build.spec.ts:30 › Build Order - Basic Tests","status":"passed","retry":0,"durationMs":22216,"startMs":1798400237320,"ioWaitMs":11808}
+{"id":"pages/pui_build.spec.ts:124 › Build Order - Tags","status":"passed","retry":0,"durationMs":10556,"startMs":1798400259574,"ioWaitMs":4226}
+{"id":"pages/pui_build.spec.ts:169 › Build Order - Reference","status":"passed","retry":0,"durationMs":10982,"startMs":1798400270159,"ioWaitMs":4718}
+{"id":"pages/pui_build.spec.ts:212 › Build Order - Calendar","status":"passed","retry":0,"durationMs":12391,"startMs":1798400281161,"ioWaitMs":3764}
+{"id":"pages/pui_build.spec.ts:237 › Build Order - Edit","status":"passed","retry":0,"durationMs":8942,"startMs":1798400293570,"ioWaitMs":4186}
+{"id":"pages/pui_build.spec.ts:264 › Build Order - Build Outputs","status":"passed","retry":0,"durationMs":21987,"startMs":1798400302528,"ioWaitMs":8527}
+{"id":"pages/pui_build.spec.ts:403 › Build Order - Allocation","status":"passed","retry":0,"durationMs":17150,"startMs":1798400324531,"ioWaitMs":7876}
+{"id":"pages/pui_build.spec.ts:521 › Build Order - Auto Allocate Tracked","status":"passed","retry":0,"durationMs":11827,"startMs":1798400341700,"ioWaitMs":6818}
+{"id":"pages/pui_build.spec.ts:562 › Build Order - Consume Stock","status":"passed","retry":0,"durationMs":18280,"startMs":1798400353549,"ioWaitMs":9710}
+{"id":"pages/pui_build.spec.ts:633 › Build Order - Tracked Outputs","status":"timedOut","retry":0,"durationMs":180002,"startMs":1798400371848,"ioWaitMs":11607}
+{"id":"pages/pui_build.spec.ts:633 › Build Order - Tracked Outputs","status":"passed","retry":1,"durationMs":18366,"startMs":1798400552964,"ioWaitMs":8121}
+{"id":"pages/pui_build.spec.ts:734 › Build Order - Filters","status":"passed","retry":0,"durationMs":17414,"startMs":1798400571449,"ioWaitMs":5308}
+{"id":"pages/pui_build.spec.ts:771 › Build Order - Duplicate","status":"passed","retry":0,"durationMs":14031,"startMs":1798400588880,"ioWaitMs":7896}
+{"id":"pages/pui_build.spec.ts:827 › Build Order - External","status":"passed","retry":0,"durationMs":17865,"startMs":1798400602925,"ioWaitMs":8784}
+{"id":"pages/pui_build.spec.ts:878 › Build Order - BOM Quantity","status":"passed","retry":0,"durationMs":11753,"startMs":1798400620800,"ioWaitMs":5497}
+{"id":"pages/pui_dashboard.spec.ts:14 › Dashboard - Basic","status":"passed","retry":0,"durationMs":5765,"startMs":1798400632584,"ioWaitMs":1911}
+{"id":"pages/pui_dashboard.spec.ts:50 › Dashboard - Stocktake","status":"passed","retry":0,"durationMs":4873,"startMs":1798400638363,"ioWaitMs":1970}
+{"id":"pages/pui_dashboard.spec.ts:72 › Dashboard - Plugins","status":"passed","retry":0,"durationMs":5428,"startMs":1798400643253,"ioWaitMs":1683}
+{"id":"pages/pui_dashboard.spec.ts:101 › Dashboard - Preserve widget sizes","status":"passed","retry":0,"durationMs":9666,"startMs":1798400648699,"ioWaitMs":3550}
+{"id":"pages/pui_return.spec.ts:5 › Return Orders - Receive Items","status":"passed","retry":0,"durationMs":7112,"startMs":1798400658395,"ioWaitMs":2976}
+{"id":"pages/pui_stock.spec.ts:15 › Stock - Basic Tests","status":"passed","retry":0,"durationMs":18827,"startMs":1798400665549,"ioWaitMs":9358}
+{"id":"pages/pui_stock.spec.ts:60 › Stock - Location Tree","status":"passed","retry":0,"durationMs":10304,"startMs":1798400684393,"ioWaitMs":4447}
+{"id":"pages/pui_stock.spec.ts:93 › Stock - Location Delete","status":"passed","retry":0,"durationMs":8014,"startMs":1798400694716,"ioWaitMs":4688}
+{"id":"pages/pui_stock.spec.ts:150 › Stock - Filters","status":"passed","retry":0,"durationMs":9033,"startMs":1798400702746,"ioWaitMs":3454}
+{"id":"pages/pui_stock.spec.ts:202 › Stock - Serial Numbers","status":"passed","retry":0,"durationMs":10519,"startMs":1798400711796,"ioWaitMs":5531}
+{"id":"pages/pui_stock.spec.ts:268 › Stock - Serial Navigation","status":"passed","retry":0,"durationMs":9618,"startMs":1798400722333,"ioWaitMs":5473}
+{"id":"pages/pui_stock.spec.ts:294 › Stock - Serialize","status":"passed","retry":0,"durationMs":6058,"startMs":1798400731971,"ioWaitMs":2803}
+{"id":"pages/pui_stock.spec.ts:335 › Stock - Stock Actions","status":"timedOut","retry":0,"durationMs":180002,"startMs":1798400738104,"ioWaitMs":10935}
+{"id":"pages/pui_stock.spec.ts:335 › Stock - Stock Actions","status":"passed","retry":1,"durationMs":17498,"startMs":1798400919240,"ioWaitMs":8239}
+{"id":"pages/pui_stock.spec.ts:429 › Stock - Convert","status":"passed","retry":0,"durationMs":7057,"startMs":1798400936838,"ioWaitMs":3574}
+{"id":"pages/pui_stock.spec.ts:461 › Stock - Return Items","status":"passed","retry":0,"durationMs":10694,"startMs":1798400943906,"ioWaitMs":4210}
+{"id":"pages/pui_stock.spec.ts:495 › Stock - Tracking","status":"passed","retry":0,"durationMs":9976,"startMs":1798400954610,"ioWaitMs":5593}
+{"id":"pages/pui_stock.spec.ts:556 › Stock - Location","status":"passed","retry":0,"durationMs":5664,"startMs":1798400964600,"ioWaitMs":2894}
+{"id":"pages/pui_stock.spec.ts:587 › Transfer Orders - General","status":"passed","retry":0,"durationMs":8349,"startMs":1798400970275,"ioWaitMs":3957}
+{"id":"pages/pui_stock.spec.ts:632 › Transfer Order - Reference","status":"passed","retry":0,"durationMs":6283,"startMs":1798400978638,"ioWaitMs":3139}
+{"id":"pages/pui_stock.spec.ts:681 › Transfer Order - Calendar","status":"passed","retry":0,"durationMs":10195,"startMs":1798400984934,"ioWaitMs":3217}
+{"id":"pages/pui_stock.spec.ts:696 › Transfer Order - Edit","status":"passed","retry":0,"durationMs":8353,"startMs":1798400995152,"ioWaitMs":3744}
+{"id":"pages/pui_stock.spec.ts:723 › Transfer Order - Allocate and Transfer","status":"passed","retry":0,"durationMs":14572,"startMs":1798401003527,"ioWaitMs":7331}
+{"id":"pages/pui_stock.spec.ts:771 › Transfer Orders - Duplicate","status":"passed","retry":0,"durationMs":5332,"startMs":1798401018120,"ioWaitMs":2562}
+{"id":"pui_general.spec.ts:9 › General - Admin Button","status":"passed","retry":0,"durationMs":5426,"startMs":1798401023485,"ioWaitMs":2009}
+{"id":"pui_general.spec.ts:24 › General - Search","status":"passed","retry":0,"durationMs":9462,"startMs":1798401028935,"ioWaitMs":3938}
+{"id":"pui_machines.spec.ts:7 › Machines - Admin Panel","status":"passed","retry":0,"durationMs":4765,"startMs":1798401038433,"ioWaitMs":1790}
+{"id":"pui_machines.spec.ts:21 › Machines - Activation","status":"timedOut","retry":0,"durationMs":180002,"startMs":1798401043216,"ioWaitMs":8713}
+{"id":"pui_machines.spec.ts:21 › Machines - Activation","status":"passed","retry":1,"durationMs":28545,"startMs":1798401224408,"ioWaitMs":9149}
+{"id":"pui_plugins.spec.ts:15 › Plugins - Settings","status":"passed","retry":0,"durationMs":12655,"startMs":1798401253126,"ioWaitMs":4952}
+{"id":"pui_plugins.spec.ts:65 › Plugins - User Settings","status":"passed","retry":0,"durationMs":9484,"startMs":1798401265798,"ioWaitMs":3050}
+{"id":"pui_plugins.spec.ts:106 › Plugins - Functionality","status":"passed","retry":0,"durationMs":14255,"startMs":1798401275304,"ioWaitMs":3969}
+{"id":"pui_plugins.spec.ts:149 › Plugins - Panels","status":"passed","retry":0,"durationMs":11207,"startMs":1798401289580,"ioWaitMs":4045}
+{"id":"pui_plugins.spec.ts:197 › Plugins - Custom Admin","status":"passed","retry":0,"durationMs":10488,"startMs":1798401300805,"ioWaitMs":3914}
+{"id":"pui_plugins.spec.ts:229 › Plugins - Locate Item","status":"passed","retry":0,"durationMs":11110,"startMs":1798401311314,"ioWaitMs":4260}
+{"id":"pui_plugins.spec.ts:270 › Plugins - Creator","status":"failed","retry":0,"durationMs":4024,"startMs":1798401322446,"ioWaitMs":1720}
+{"id":"pui_plugins.spec.ts:270 › Plugins - Creator","status":"failed","retry":1,"durationMs":4145,"startMs":1798401327444,"ioWaitMs":1607}

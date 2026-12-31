@@ -1,0 +1,1 @@
+fetch-ahead r1: 1017 early answers used, 249 not, 2483 requests the pages sent themselves
