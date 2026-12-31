@@ -74,6 +74,7 @@ from the archive in `ports/work/keycloak/`. Leave the machine alone while a roun
 Scripts, recordings, older rows and the logs of the last round.
 
 ```
+npm ci
 mkdir ~/ra && tar xzf handoff/tools.tgz -C ~/ra && bash ~/ra/setup.sh .
 ```
 
